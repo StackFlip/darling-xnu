@@ -19,6 +19,11 @@ extern int do_linux_fchmodat(int fd, const char* path, int mode, int flag);
 #define ATTR_CMN_ACCESSMASK 0x20000
 
 #define COMMON_SUPPORTED (ATTR_CMN_MODTIME|ATTR_CMN_ACCTIME|ATTR_CMN_ACCESSMASK)
+// Birth time is accepted and ignored, as XNU does when the filesystem cannot
+// store it (bsd/vfs/kpi_vfs.c vnode_setattr, vnode_setattr_fallback).
+#define COMMON_ACCEPTED (COMMON_SUPPORTED|ATTR_CMN_CRTIME)
+// Common attributes Darwin allows setattrlist to set (bsd/sys/attr.h).
+#define ATTR_CMN_SETMASK 0x51C7FF00
 #define VOLUME_SUPPORTED 0
 #define DIR_SUPPORTED 0
 #define FILE_SUPPORTED 0
@@ -71,7 +76,9 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 	if (alist->bitmapcount < ATTR_BIT_MAP_COUNT)
 		return -EINVAL;
 
-	if ((alist->commonattr & COMMON_SUPPORTED) != alist->commonattr)
+	// Attributes that can never be set are invalid (XNU vfs_attrlist.c
+	// setattrlist_internal).
+	if ((alist->commonattr & ATTR_CMN_SETMASK) != alist->commonattr)
 		return -EINVAL;
 	if ((alist->volattr & VOLUME_SUPPORTED) != alist->volattr)
 		return -EINVAL;
@@ -81,6 +88,29 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 		return -EINVAL;
 	if ((alist->forkattr & FORK_SUPPORTED) != alist->forkattr)
 		return -EINVAL;
+
+	// Settable common attributes this backend cannot store (extended
+	// security, owner, flags, ...) are unsupported, not invalid.
+	if ((alist->commonattr & COMMON_ACCEPTED) != alist->commonattr)
+		return -ENOTSUP;
+
+	// The buffer must hold every value we unpack below; XNU fails a short
+	// buffer with EINVAL (vfs_attrlist.c attrlist_unpack_fixed).
+	{
+		__SIZE_TYPE__ needed = 0;
+
+		if (alist->commonattr & ATTR_CMN_CRTIME)
+			needed += sizeof(struct timespec);
+		if (alist->commonattr & ATTR_CMN_MODTIME)
+			needed += sizeof(struct timespec);
+		if (alist->commonattr & ATTR_CMN_ACCTIME)
+			needed += sizeof(struct timespec);
+		if (alist->commonattr & ATTR_CMN_ACCESSMASK)
+			needed += sizeof(int);
+
+		if (bufferSize < needed)
+			return -EINVAL;
+	}
 
 	next = (char*) attributeBuffer;
 

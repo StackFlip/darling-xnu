@@ -23,9 +23,9 @@ long sys_listxattr(const char* path, char* namebuf, unsigned long size, int opti
 		return errno_linux_to_bsd(ret);
 
 	if (options & XATTR_NOFOLLOW)
-		ret = LINUX_SYSCALL(__NR_llistxattr, path, namebuf, size);
+		ret = LINUX_SYSCALL(__NR_llistxattr, vc.path, namebuf, size);
 	else
-		ret = LINUX_SYSCALL(__NR_listxattr, path, namebuf, size);
+		ret = LINUX_SYSCALL(__NR_listxattr, vc.path, namebuf, size);
 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);

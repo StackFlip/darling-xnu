@@ -1,5 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 
+#include <sys/errno.h>
+
 #include <darling/emulation/conversion/mman/duct_mman.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/common/base.h>
@@ -82,8 +84,23 @@ long sys_mprotect(void* addr, unsigned long len, int prot)
 long sys_mincore(void* addr, unsigned long len, unsigned char* vec)
 {
 	int ret;
+	unsigned long start = (unsigned long) addr;
+	unsigned long end;
 
-	ret = LINUX_SYSCALL3(__NR_mincore, addr, len, vec);
+	// Darwin accepts any address: it truncates the start to a page boundary
+	// and rounds the end up. A zero length succeeds and a range that wraps
+	// is EINVAL. Linux requires a page-aligned start (EINVAL otherwise), so
+	// align it here; Linux rounds the length up itself. Unmapped pages
+	// still fail with ENOMEM from Linux.
+	if (len == 0)
+		return 0;
+	if (__builtin_add_overflow(start, len, &end) || end > ~0UL - 4095)
+		return -EINVAL;
+
+	len += start & 4095;
+	start &= ~4095UL;
+
+	ret = LINUX_SYSCALL3(__NR_mincore, start, len, vec);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 

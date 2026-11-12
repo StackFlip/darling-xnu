@@ -34,6 +34,25 @@
 #define LINUX_S_IFSOCK 0140000
 #define LINUX_S_IFIFO  0010000
 
+// Darwin open-file-description lock commands (sys/fcntl.h, PRIVATE).
+#ifndef F_OFD_SETLK
+#	define F_OFD_SETLK 90
+#	define F_OFD_SETLKW 91
+#	define F_OFD_GETLK 92
+#	define F_OFD_SETLKWTIMEOUT 93
+#endif
+#ifndef SEEK_SET
+#	define SEEK_SET 0
+#	define SEEK_END 2
+#endif
+#define LINUX_F_OFD_GETLK 36
+#define LINUX_F_OFD_SETLK 37
+#define LINUX_F_OFD_SETLKW 38
+#define LINUX_CLOCK_MONOTONIC 1
+#define LINUX_TIMER_ABSTIME 1
+#define NSEC_PER_SEC 1000000000L
+#define OFD_RETRY_NSEC 1000000L
+
 int oflags_bsd_to_linux(int flags);
 int oflags_linux_to_bsd(int flags);
 
@@ -126,6 +145,164 @@ static long fcntl_protection_class(int fd, int cmd)
 	return -ENOTSUP;
 }
 
+struct bsd_flocktimeout {
+	struct bsd_flock fl;
+	long tv_sec;
+	long tv_nsec;
+};
+
+struct ofd_timespec {
+	long tv_sec;
+	long tv_nsec;
+};
+
+struct ofd_iovec {
+	void* base;
+	unsigned long length;
+};
+
+// Copy a lock structure from or to the caller through Linux's checked
+// process memory calls, so that a bad pointer is EFAULT, as copyin/copyout
+// make it on Darwin, instead of a crash in this library.
+static long ofd_copy(void* local, long remote, unsigned long size, int to_caller)
+{
+	struct ofd_iovec ours = { local, size };
+	struct ofd_iovec theirs = { (void*) remote, size };
+	long pid = LINUX_SYSCALL0(__NR_getpid);
+	long ret = LINUX_SYSCALL(to_caller ? __NR_process_vm_writev : __NR_process_vm_readv,
+			pid, &ours, 1, &theirs, 1, 0);
+
+	if (ret == (long) size)
+		return 0;
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+	return -EFAULT;
+}
+
+// F_OFD_SETLKWTIMEOUT. Linux has no timed lock, so try the real
+// non-blocking OFD lock until a CLOCK_MONOTONIC deadline, sleeping at most
+// 1 ms between conflicts. A zero timeout waits without limit, as XNU does
+// for a zero relative timeout (bsd/kern/kern_lockf.c:763-820,
+// bsd/kern/kern_synch.c:353-365). Returns a Linux error; the caller
+// converts it (ETIMEDOUT becomes Darwin ETIMEDOUT).
+static long ofd_timed_lock(int fd, struct linux_flock* lock, long sec, long nsec)
+{
+	struct ofd_timespec now, deadline, wake;
+	long ret;
+
+	if (sec < 0 || nsec < 0 || nsec >= NSEC_PER_SEC)
+		return -LINUX_EINVAL;
+	if (sec == 0 && nsec == 0)
+		return LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_OFD_SETLKW, lock);
+
+	ret = LINUX_SYSCALL(__NR_clock_gettime, LINUX_CLOCK_MONOTONIC, &now);
+	if (ret < 0)
+		return ret;
+	if (sec > __LONG_MAX__ - now.tv_sec - 1)
+		return -LINUX_EINVAL;
+
+	deadline.tv_sec = now.tv_sec + sec;
+	deadline.tv_nsec = now.tv_nsec + nsec;
+	if (deadline.tv_nsec >= NSEC_PER_SEC)
+	{
+		deadline.tv_sec++;
+		deadline.tv_nsec -= NSEC_PER_SEC;
+	}
+
+	for (;;)
+	{
+		ret = LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_OFD_SETLK, lock);
+		if (ret != -LINUX_EAGAIN && ret != -LINUX_EACCES)
+			return ret;
+
+		ret = LINUX_SYSCALL(__NR_clock_gettime, LINUX_CLOCK_MONOTONIC, &now);
+		if (ret < 0)
+			return ret;
+		if (now.tv_sec > deadline.tv_sec
+				|| (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec))
+			return -LINUX_ETIMEDOUT;
+
+		wake.tv_sec = now.tv_sec;
+		wake.tv_nsec = now.tv_nsec + OFD_RETRY_NSEC;
+		if (wake.tv_nsec >= NSEC_PER_SEC)
+		{
+			wake.tv_sec++;
+			wake.tv_nsec -= NSEC_PER_SEC;
+		}
+		if (wake.tv_sec > deadline.tv_sec
+				|| (wake.tv_sec == deadline.tv_sec && wake.tv_nsec > deadline.tv_nsec))
+			wake = deadline;
+
+		// A real signal interrupts the wait with EINTR.
+		ret = LINUX_SYSCALL(__NR_clock_nanosleep, LINUX_CLOCK_MONOTONIC,
+				LINUX_TIMER_ABSTIME, &wake, 0);
+		if (ret < 0)
+			return ret;
+	}
+}
+
+// F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK, F_OFD_SETLKWTIMEOUT
+// (xnu-12377.1.9 bsd/kern/kern_descrip.c:3020-3125, 3178-3260,
+// bsd/kern/kern_lockf.c:1162) backed by Linux OFD locks, which have the
+// same owner: the open file description.
+static long fcntl_ofd_lock(int fd, int cmd, long arg)
+{
+	struct bsd_flocktimeout timed;
+	struct bsd_flock input;
+	struct linux_flock lock;
+	int linux_cmd;
+	long ret;
+
+	// The descriptor is checked first (EBADF).
+	ret = LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_GETFD, 0);
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+
+	ret = ofd_copy(&timed, arg,
+			cmd == F_OFD_SETLKWTIMEOUT ? sizeof(timed) : sizeof(timed.fl), 0);
+	if (ret != 0)
+		return ret;
+
+	input = timed.fl;
+	if (input.l_type < F_RDLCK || input.l_type > F_WRLCK
+			|| input.l_whence < SEEK_SET || input.l_whence > SEEK_END)
+		return -EINVAL;
+
+	lock.l_type = flock_type_bsd_to_linux(input.l_type);
+	lock.l_whence = input.l_whence;
+	lock.l_start = input.l_start;
+	lock.l_len = input.l_len;
+	// Darwin ignores the caller's l_pid; Linux OFD locks require 0.
+	lock.l_pid = 0;
+
+	if (cmd == F_OFD_SETLKWTIMEOUT)
+		ret = ofd_timed_lock(fd, &lock, timed.tv_sec, timed.tv_nsec);
+	else
+	{
+		if (cmd == F_OFD_SETLK)
+			linux_cmd = LINUX_F_OFD_SETLK;
+		else if (cmd == F_OFD_SETLKW)
+			linux_cmd = LINUX_F_OFD_SETLKW;
+		else
+			linux_cmd = LINUX_F_OFD_GETLK;
+		ret = LINUX_SYSCALL(__NR_fcntl, fd, linux_cmd, &lock);
+	}
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+
+	if (cmd == F_OFD_GETLK)
+	{
+		input.l_type = flock_type_linux_to_bsd(lock.l_type);
+		input.l_whence = lock.l_whence;
+		input.l_start = lock.l_start;
+		input.l_len = lock.l_len;
+		input.l_pid = lock.l_pid;
+		ret = ofd_copy(&input, arg, sizeof(input), 1);
+	}
+
+	return ret;
+}
+
 long sys_fcntl(int fd, int cmd, long arg)
 {
 	CANCELATION_POINT();
@@ -177,6 +354,11 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 		case F_GETPROTECTIONCLASS:
 		case F_SETPROTECTIONCLASS:
 			return fcntl_protection_class(fd, cmd);
+		case F_OFD_SETLK:
+		case F_OFD_SETLKW:
+		case F_OFD_GETLK:
+		case F_OFD_SETLKWTIMEOUT:
+			return fcntl_ofd_lock(fd, cmd, arg);
 		// TODO: implement remaining commands
 		default:
 			if (linux_cmd == -1)

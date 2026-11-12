@@ -87,14 +87,19 @@ LEAF(___fork, 0)
 	movl	$ SYS_fork, %eax
 	call	__darling_bsd_syscall
 	cmpq	$0, %rax
-	jnb L1
+	jge L1			// __darling_bsd_syscall returns -errno on failure
 #else
 	movl 	$ SYSCALL_CONSTRUCT_UNIX(SYS_fork),%eax; // code for fork -> rax
 	UNIX_SYSCALL_TRAP		// do the system call
 	jnc	L1			// jump if CF==0
 #endif
 
+#ifdef DARLING
+	movl	%eax, %edi
+	negl	%edi			// cerror takes the positive errno
+#else
 	movq	%rax, %rdi
+#endif
 	CALL_EXTERN(_cerror)
 	movq	$-1, %rax
 	addq	$24, %rsp   // restore the stack

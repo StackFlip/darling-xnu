@@ -109,7 +109,7 @@ LEAF(___vfork, 0)
 	movl	$ SYS_vfork, %eax
 	call	__darling_bsd_syscall
 	cmpq	$0, %rax
-	jnb L1
+	jge L1			// __darling_bsd_syscall returns -errno on failure
 #else
 	popq		%rdi			// return address in %rdi
 	movq		$ SYSCALL_CONSTRUCT_UNIX(SYS_vfork), %rax	// code for vfork -> rax
@@ -120,7 +120,12 @@ LEAF(___vfork, 0)
 	movq		__current_pid@GOTPCREL(%rip), %rcx
 	lock
 	addl		$1, (%rcx)
+#ifdef DARLING
+	movl		%eax, %edi
+	negl		%edi			// cerror takes the positive errno
+#else
 	movq		%rax, %rdi
+#endif
 	BRANCH_EXTERN(_cerror)
 
 L1:

@@ -274,7 +274,8 @@ set(syscall_sources
 	mach/host.c
 	mach/mach_error.c
 	mach/mach_error_string.c
-	mach/mach_eventlink.c
+	${CURRENT_SOURCE_DIR_NO_SYMLINKS}/../darling/src/libsystem_kernel/emulation/xsim/eventlink.c
+	${CURRENT_SOURCE_DIR_NO_SYMLINKS}/../darling/src/libsystem_kernel/emulation/xsim/work_interval.c
 	mach/mach_init.c
 	mach/mach_legacy.c
 	mach/mach_msg.c

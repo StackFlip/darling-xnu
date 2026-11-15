@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original___libkernel_init __libkernel_init
+#endif
 /*
  * Copyright (c) 2010 Apple Inc. All rights reserved.
  *
@@ -72,12 +75,12 @@ bool _os_xbs_chrooted;
 /* dlsym() funcptr is for legacy support in exc_catcher */
 void* (*_dlsym)(void*, const char*) __attribute__((visibility("hidden")));
 
-__attribute__((visibility("hidden")))
+__attribute__((visibility("default")))
 _libkernel_functions_t _libkernel_functions;
 
 
 void
-__libkernel_init(_libkernel_functions_t fns,
+__attribute__((visibility("default"))) xsim_original___libkernel_init(_libkernel_functions_t fns,
     const char *envp[] __attribute__((unused)),
     const char *apple[] __attribute__((unused)),
     const struct ProgramVars *vars __attribute__((unused)))

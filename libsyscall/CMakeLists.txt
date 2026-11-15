@@ -787,3 +787,5 @@ make_fat(libsyscall_dynamic)
 
 
 
+
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/mach/vm_map-x86_64-User.c PROPERTIES COMPILE_DEFINITIONS "mach_make_memory_entry_64=xsim_original_mach_make_memory_entry_64")

@@ -368,7 +368,7 @@ int __simple_vsprintf(char* buf, const char* format, va_list vl)
 }
 
 __attribute__ ((visibility ("default")))
-void __simple_printf(const char* format, ...)
+void __attribute__((visibility("default"))) __simple_printf(const char* format, ...)
 {
 	char buffer[512];
 	va_list vl;
@@ -427,7 +427,7 @@ void __simple_vfprintf(int fd, const char* format, va_list args)
 }
 
 __attribute__ ((visibility ("default")))
-int __simple_sprintf(char *buffer, const char* format, ...)
+int __attribute__((visibility("default"))) __simple_sprintf(char *buffer, const char* format, ...)
 {
 	va_list vl;
 
@@ -471,7 +471,7 @@ static int isdigit16(char c)
 }
 
 __attribute__ ((visibility ("default")))
-unsigned long long __simple_atoi(const char* str, const char** endp)
+unsigned long long __attribute__((visibility("default"))) __simple_atoi(const char* str, const char** endp)
 {
 	unsigned long long value = 0;
 
@@ -577,7 +577,7 @@ have_nl:
 }
 
 __attribute__ ((visibility ("default")))
-void __simple_abort(void) {
+void __attribute__((visibility("default"))) __simple_abort(void) {
 	sys_kill(sys_getpid(), SIGABRT, 1);
 	__builtin_unreachable();
 };

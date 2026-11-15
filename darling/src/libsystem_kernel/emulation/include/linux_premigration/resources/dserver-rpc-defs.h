@@ -1,3 +1,6 @@
+#ifndef VARIANT_DYLD
+extern long xsim_s2c_mmap(long,long,long,long,long,long);
+#endif
 #include <stddef.h>
 #include <sys/_types/_iovec_t.h>
 
@@ -131,7 +134,11 @@ retry:
 #ifdef __NR_mmap2
 					call_ret = (void*)LINUX_SYSCALL(__NR_mmap2, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset / 4096);
 #else
-					call_ret = (void*)LINUX_SYSCALL(__NR_mmap, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset);
+					#ifdef VARIANT_DYLD
+call_ret = (void*)LINUX_SYSCALL(__NR_mmap, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset);
+#else
+call_ret = (void*)xsim_s2c_mmap((long)mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset);
+#endif
 #endif
 
 					if (mmap_call->fd >= 0) {

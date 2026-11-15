@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_getiopolicy_np getiopolicy_np
+#endif
 /*
  * Copyright (c) 2006 Apple Computer, Inc. All rights reserved.
  *
@@ -28,7 +31,7 @@ extern int __iopolicysys(int, struct _iopol_param_t *);
 extern void _pthread_clear_qos_tsd(mach_port_t);
 
 int
-getiopolicy_np(int iotype, int scope)
+__attribute__((visibility("default"))) xsim_original_getiopolicy_np(int iotype, int scope)
 {
 	int policy, error;
 	struct _iopol_param_t iop_param;

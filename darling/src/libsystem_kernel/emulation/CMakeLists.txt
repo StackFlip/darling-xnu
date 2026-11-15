@@ -379,3 +379,12 @@ add_dependencies(emulation_dyld rtsig_h generate_dserver_rpc_wrappers)
 make_fat(emulation)
 make_fat(emulation_dyld)
 
+
+target_sources(emulation PRIVATE xsim/bindings.S)
+
+target_sources(emulation_dyld PRIVATE xsim/codesign.c xsim/darling_fcntl.c)
+
+target_sources(emulation PRIVATE xsim/proc_terminate.c)
+set_source_files_properties(xsim/proc_terminate.c PROPERTIES COMPILE_FLAGS "-fvisibility=default")
+
+target_sources(emulation_dyld PRIVATE xsim/dyld_originals.S)

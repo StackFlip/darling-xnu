@@ -94,7 +94,7 @@ static const int linux_to_darwin[512] = {
 };
 const size_t length_of_translation_array = sizeof(linux_to_darwin)/sizeof(const int);
 
-int errno_linux_to_bsd(int err)
+int __attribute__((visibility("default"))) __attribute__((visibility("default"))) errno_linux_to_bsd(int err)
 {
 	int v = err;
 	if (v < 0)

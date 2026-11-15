@@ -91,7 +91,7 @@ static void printf_file_init(void* context) {
 }
 #endif
 
-void __dserver_rpc_hooks_printf(const char* format, ...) {
+void __attribute__((visibility("default"))) __dserver_rpc_hooks_printf(const char* format, ...) {
 	va_list args;
 	va_start(args, format);
 #if defined(VARIANT_DYLD) || !DSERVER_RPC_USE_LOG_FILE

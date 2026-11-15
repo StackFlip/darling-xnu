@@ -26,7 +26,7 @@ int atflags_bsd_to_linux(int flags)
 	return linux_flags;
 }
 
-int atfd(int fd)
+int __attribute__((visibility("default"))) atfd(int fd)
 {
 	if (fd == BSD_AT_FDCWD)
 		return get_perthread_wd();

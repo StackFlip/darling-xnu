@@ -4,7 +4,7 @@
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
-long sys_setpgid(int pid, int pgid)
+long __attribute__((visibility("default"))) sys_setpgid(int pid, int pgid)
 {
 	int ret;
 

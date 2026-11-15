@@ -10,7 +10,7 @@
 
 #include <darlingserver/rpc.h>
 
-long sys_pthread_canceled(int action)
+long __attribute__((visibility("default"))) sys_pthread_canceled(int action)
 {
 	if (action == 0 && !uses_threads())
 		return -EINVAL;

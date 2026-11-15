@@ -36,7 +36,7 @@ int sfamily_bsd_to_linux(int family)
 	}
 }
 
-int msgflags_bsd_to_linux(int flags)
+int __attribute__((visibility("default"))) msgflags_bsd_to_linux(int flags)
 {
 	int oflags = 0;
 

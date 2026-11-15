@@ -5,7 +5,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 
-long sys_exit(int status)
+long __attribute__((visibility("default"))) sys_exit(int status)
 {
 	int ret;
 

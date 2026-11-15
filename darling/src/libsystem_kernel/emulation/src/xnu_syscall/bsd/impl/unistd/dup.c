@@ -1,3 +1,7 @@
+extern void kqueue_dup(int, int);
+#ifdef VARIANT_DYLD
+#define xsim_original_kqueue_dup kqueue_dup
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/dup.h>
 
 #include <darling/emulation/common/base.h>
@@ -6,9 +10,9 @@
 
 __attribute__((weak))
 __attribute__((visibility("default")))
-void kqueue_dup(int oldfd, int newfd) { }
+void __attribute__((visibility("default"))) xsim_original_kqueue_dup(int oldfd, int newfd) { }
 
-long sys_dup(int fd)
+long __attribute__((visibility("default"))) sys_dup(int fd)
 {
 	int ret;
 

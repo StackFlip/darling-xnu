@@ -38,7 +38,7 @@ static inline bool istext(char c)
 	return c >= 0x20 && c < 0x7F;
 }
 
-long sys_execve(const char* fname, const char** argvp, const char** envp)
+long __attribute__((visibility("default"))) sys_execve(const char* fname, const char** argvp, const char** envp)
 {
 	int ret;
 	struct vchroot_expand_args vc;

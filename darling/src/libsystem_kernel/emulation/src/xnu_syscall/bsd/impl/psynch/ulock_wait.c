@@ -16,7 +16,7 @@ struct timespec
 };
 
 // timeout is in us
-long sys_ulock_wait(uint32_t operation, void* addr, uint64_t value, uint32_t timeout)
+long __attribute__((visibility("default"))) sys_ulock_wait(uint32_t operation, void* addr, uint64_t value, uint32_t timeout)
 {
 	int ret, op;
 	struct timespec ts;

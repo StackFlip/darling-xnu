@@ -19,7 +19,7 @@ long sys_recvfrom(int fd, void* buf, unsigned long len,
 	return sys_recvfrom_nocancel(fd, buf, len, flags, from, socklen);
 }
 
-long sys_recvfrom_nocancel(int fd, void* buf, unsigned long len,
+long __attribute__((visibility("default"))) sys_recvfrom_nocancel(int fd, void* buf, unsigned long len,
 		int flags, void* from, int* socklen)
 {
 	int ret, linux_flags;

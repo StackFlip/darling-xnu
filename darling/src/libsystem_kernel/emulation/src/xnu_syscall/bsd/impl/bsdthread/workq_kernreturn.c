@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_os_unfair_lock_lock os_unfair_lock_lock
+#define xsim_original_os_unfair_lock_unlock os_unfair_lock_unlock
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
 
 #include <sys/errno.h>
@@ -84,8 +88,8 @@ struct timespec
 	long tv_nsec;
 };
 
-void __attribute__((weak)) os_unfair_lock_unlock(os_unfair_lock_t lock) {}
-void __attribute__((weak)) os_unfair_lock_lock(os_unfair_lock_t lock) {}
+void __attribute__((weak)) __attribute__((visibility("default"))) xsim_original_os_unfair_lock_unlock(os_unfair_lock_t lock) {}
+void __attribute__((weak)) __attribute__((visibility("default"))) xsim_original_os_unfair_lock_lock(os_unfair_lock_t lock) {}
 
 //void* __attribute__((weak)) __attribute__((visibility("default"))) pthread_getspecific(unsigned long key) { return NULL; }
 //int __attribute__((weak)) __attribute__((visibility("default"))) pthread_setspecific(unsigned long key, const void* value) { return 1; }

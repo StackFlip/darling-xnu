@@ -5,7 +5,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 
-long sys_write(int fd, const void* mem, int len)
+long __attribute__((visibility("default"))) sys_write(int fd, const void* mem, int len)
 {
 	CANCELATION_POINT();
 	return sys_write_nocancel(fd, mem, len);

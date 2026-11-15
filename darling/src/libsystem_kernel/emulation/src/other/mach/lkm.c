@@ -114,7 +114,7 @@ int lkm_call_raw(int call_nr, void* arg)
 }
 
 VISIBLE
-int mach_driver_get_fd(void) {
+int __attribute__((visibility("default"))) mach_driver_get_fd(void) {
 	return __dserver_per_thread_socket();
 };
 

@@ -24,7 +24,7 @@ long sys_connect(int fd, const void* name, int socklen)
 	return sys_connect_nocancel(fd, name, socklen);
 }
 
-long sys_connect_nocancel(int fd, const void* name, int socklen)
+long __attribute__((visibility("default"))) sys_connect_nocancel(int fd, const void* name, int socklen)
 {
 	int ret;
 	int linux_domain;

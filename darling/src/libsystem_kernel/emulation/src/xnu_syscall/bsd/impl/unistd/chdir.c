@@ -7,7 +7,7 @@
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
 
-long sys_chdir(const char* path)
+long __attribute__((visibility("default"))) sys_chdir(const char* path)
 {
 	int ret;
 	struct vchroot_expand_args vc;

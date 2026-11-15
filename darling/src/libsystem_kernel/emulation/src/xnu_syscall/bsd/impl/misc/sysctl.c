@@ -52,7 +52,7 @@ void copyout_string(const char* str, char* out, unsigned long* out_len)
 		*out_len = len;
 }
 
-long sys_sysctl(int* name, unsigned int nlen, void* old,
+long __attribute__((visibility("default"))) sys_sysctl(int* name, unsigned int nlen, void* old,
 		unsigned long* oldlen, void* _new, unsigned long newlen)
 {
 	int i;
@@ -97,7 +97,7 @@ long sys_sysctl(int* name, unsigned int nlen, void* old,
 }
 
 
-long sys_sysctlbyname(const char* name, unsigned long namelen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen)
+long __attribute__((visibility("default"))) sys_sysctlbyname(const char* name, unsigned long namelen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen)
 {
 	const struct known_sysctl* current = &sysctls_root;
 	char* saveptr;

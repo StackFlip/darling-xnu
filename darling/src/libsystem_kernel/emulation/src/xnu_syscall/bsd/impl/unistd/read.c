@@ -9,7 +9,7 @@
 
 #define LINUX_TCGETA 0x5405
 
-long sys_read(int fd, void* mem, int len)
+long __attribute__((visibility("default"))) sys_read(int fd, void* mem, int len)
 {
 	CANCELATION_POINT();
 	return sys_read_nocancel(fd, mem, len);

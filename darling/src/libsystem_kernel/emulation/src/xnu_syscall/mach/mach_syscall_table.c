@@ -1,3 +1,4 @@
+extern void xsim_mk_timer_arm_leeway(void);
 #include <mach/kern_return.h>
 
 #include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
@@ -57,6 +58,10 @@ void* __mach_syscall_table[128] = {
 	[92] = mk_timer_destroy_impl,
 	[93] = mk_timer_arm_impl,
 	[94] = mk_timer_cancel_impl,
+#ifndef VARIANT_DYLD
+	[95] = xsim_mk_timer_arm_leeway,
+#else
+#endif
 };
 
 extern void __simple_printf(const char* format, ...);

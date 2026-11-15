@@ -29,7 +29,7 @@ bsd_sig_handler* sig_handlers[32] = {
 int sig_flags[32];
 unsigned int sig_masks[32];
 
-long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sigaction* osa)
+long __attribute__((visibility("default"))) sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sigaction* osa)
 {
 	int ret, linux_signum;
 	struct linux_sigaction sa, olsa;
@@ -105,7 +105,7 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
 }
 
 #if 0
-long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sigaction* osa)
+long __attribute__((visibility("default"))) sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sigaction* osa)
 {
 	int ret, linux_signum;
 	struct linux_sigaction sa, olsa;

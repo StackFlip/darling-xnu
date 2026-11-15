@@ -1,3 +1,52 @@
+extern void xsim_sys_setuid(void);
+extern void xsim_sys_getuid(void);
+extern void xsim_sys_geteuid(void);
+extern void xsim_sys_recvmsg(void);
+extern void xsim_sys_sendmsg(void);
+extern void xsim_sys_recvfrom(void);
+extern void xsim_sys_accept(void);
+extern void xsim_sys_getpeername(void);
+extern void xsim_sys_getsockname(void);
+extern void xsim_process_kill(void);
+extern void xsim_sys_getegid(void);
+extern void xsim_sys_getgid(void);
+extern void xsim_sys_getgroups(void);
+extern void xsim_sys_setgroups(void);
+extern void xsim_sys_setpriority(void);
+extern void xsim_sys_connect(void);
+extern void xsim_sys_bind(void);
+extern void xsim_sys_setreuid(void);
+extern void xsim_sys_setregid(void);
+extern void xsim_sys_sendto(void);
+extern void xsim_sys_csops(void);
+extern void xsim_sys_csops_audittoken(void);
+extern void xsim_sys_setgid(void);
+extern void xsim_sys_setegid(void);
+extern void xsim_sys_seteuid(void);
+extern void xsim_sysctl_bootargs(void);
+extern void xsim_sys_getattrlist(void);
+extern void xsim_sys_initgroups(void);
+extern void xsim_sys_posix_spawn(void);
+extern void xsim_sysctlbyname_bootargs(void);
+extern void xsim_sys_access_extended(void);
+extern void xsim_sys_settid(void);
+extern void xsim_sys_gettid(void);
+extern void xsim_sys_iopolicysys(void);
+extern void xsim_sys_proc_info(void);
+extern void xsim_sys_bsdthread_create(void);
+extern void xsim_sys_kevent_id(void);
+extern void xsim_sys_sandbox_ms(void);
+extern void xsim_sys_recvmsg_nocancel(void);
+extern void xsim_sys_sendmsg_nocancel(void);
+extern void xsim_sys_recvfrom_nocancel(void);
+extern void xsim_sys_accept_nocancel(void);
+extern void xsim_sys_connect_nocancel(void);
+extern void xsim_sys_sendto_nocancel(void);
+extern void xsim_sys_fileport_makeport(void);
+extern void xsim_sys_fileport_makefd(void);
+extern void xsim_sys_getattrlistat(void);
+extern void xsim_sys_renameatx_np(void);
+extern void xsim_sys_kqueue_workloop_ctl(void);
 #include <darling/emulation/xnu_syscall/bsd/bsd_syscall_table.h>
 
 #include <darling/emulation/xnu_syscall/bsd/impl/audit/audit_addr.h>
@@ -235,27 +284,75 @@ void* __bsd_syscall_table[600] = {
 	[16] = sys_chown,
 	[18] = sys_getfsstat,
 	[20] = sys_getpid,
+#ifndef VARIANT_DYLD
+	[23] = xsim_sys_setuid,
+#else
 	[23] = sys_setuid,
+#endif
+#ifndef VARIANT_DYLD
+	[24] = xsim_sys_getuid,
+#else
 	[24] = sys_getuid,
+#endif
+#ifndef VARIANT_DYLD
+	[25] = xsim_sys_geteuid,
+#else
 	[25] = sys_geteuid,
+#endif
 	[26] = sys_ptrace,
+#ifndef VARIANT_DYLD
+	[27] = xsim_sys_recvmsg,
+#else
 	[27] = sys_recvmsg,
+#endif
+#ifndef VARIANT_DYLD
+	[28] = xsim_sys_sendmsg,
+#else
 	[28] = sys_sendmsg,
+#endif
+#ifndef VARIANT_DYLD
+	[29] = xsim_sys_recvfrom,
+#else
 	[29] = sys_recvfrom,
+#endif
+#ifndef VARIANT_DYLD
+	[30] = xsim_sys_accept,
+#else
 	[30] = sys_accept,
+#endif
+#ifndef VARIANT_DYLD
+	[31] = xsim_sys_getpeername,
+#else
 	[31] = sys_getpeername,
+#endif
+#ifndef VARIANT_DYLD
+	[32] = xsim_sys_getsockname,
+#else
 	[32] = sys_getsockname,
+#endif
 	[33] = sys_access,
 	[34] = sys_chflags,
 	[35] = sys_fchflags,
 	[36] = sys_sync,
+#ifndef VARIANT_DYLD
+	[37] = xsim_process_kill,
+#else
 	[37] = sys_kill,
+#endif
 	[39] = sys_getppid,
 	[41] = sys_dup,
 	[42] = sys_pipe,
+#ifndef VARIANT_DYLD
+	[43] = xsim_sys_getegid,
+#else
 	[43] = sys_getegid,
+#endif
 	[46] = sys_sigaction,
+#ifndef VARIANT_DYLD
+	[47] = xsim_sys_getgid,
+#else
 	[47] = sys_getgid,
+#endif
 	[48] = sys_sigprocmask,
 	[49] = sys_getlogin,
 	[50] = sys_setlogin,
@@ -274,8 +371,16 @@ void* __bsd_syscall_table[600] = {
 	[74] = sys_mprotect,
 	[75] = sys_madvise,
 	[78] = sys_mincore,
+#ifndef VARIANT_DYLD
+	[79] = xsim_sys_getgroups,
+#else
 	[79] = sys_getgroups,
+#endif
+#ifndef VARIANT_DYLD
+	[80] = xsim_sys_setgroups,
+#else
 	[80] = sys_setgroups,
+#endif
 	[81] = sys_getpgrp,
 	[82] = sys_setpgid,
 	[83] = sys_setitimer,
@@ -285,11 +390,23 @@ void* __bsd_syscall_table[600] = {
 	[92] = sys_fcntl,
 	[93] = sys_select,
 	[95] = sys_fsync,
+#ifndef VARIANT_DYLD
+	[96] = xsim_sys_setpriority,
+#else
 	[96] = sys_setpriority,
+#endif
 	[97] = sys_socket,
+#ifndef VARIANT_DYLD
+	[98] = xsim_sys_connect,
+#else
 	[98] = sys_connect,
+#endif
 	[100] = sys_getpriority,
+#ifndef VARIANT_DYLD
+	[104] = xsim_sys_bind,
+#else
 	[104] = sys_bind,
+#endif
 	[105] = sys_setsockopt,
 	[106] = sys_listen,
 	[111] = sys_sigsuspend,
@@ -303,7 +420,11 @@ void* __bsd_syscall_table[600] = {
 	[128] = sys_rename,
 	[131] = sys_flock,
 	[132] = sys_mkfifo,
+#ifndef VARIANT_DYLD
+	[133] = xsim_sys_sendto,
+#else
 	[133] = sys_sendto,
+#endif
 	[134] = sys_shutdown,
 	[135] = sys_socketpair,
 	[136] = sys_mkdir,
@@ -318,12 +439,32 @@ void* __bsd_syscall_table[600] = {
 	[157] = sys_statfs,
 	[158] = sys_fstatfs,
 	[159] = sys_unmount,
+#ifndef VARIANT_DYLD
+	[169] = xsim_sys_csops,
+#else
 	[169] = sys_csops,
+#endif
+#ifndef VARIANT_DYLD
+	[170] = xsim_sys_csops_audittoken,
+#else
 	[170] = sys_csops_audittoken,
+#endif
 	[173] = sys_waitid,
+#ifndef VARIANT_DYLD
+	[181] = xsim_sys_setgid,
+#else
 	[181] = sys_setgid,
+#endif
+#ifndef VARIANT_DYLD
+	[182] = xsim_sys_setegid,
+#else
 	[182] = sys_setegid,
+#endif
+#ifndef VARIANT_DYLD
+	[183] = xsim_sys_seteuid,
+#else
 	[183] = sys_seteuid,
+#endif
 	[184] = sys_sigreturn,
 	[187] = sys_fdatasync,
 	[188] = sys_stat,
@@ -338,14 +479,22 @@ void* __bsd_syscall_table[600] = {
 	[199] = sys_lseek,
 	[200] = sys_truncate,
 	[201] = sys_ftruncate,
+#ifndef VARIANT_DYLD
+	[202] = xsim_sysctl_bootargs,
+#else
 	[202] = sys_sysctl,
+#endif
 	[203] = sys_mlock,
 	[204] = sys_munlock,
 	[216] = sys_open_dprotected_np,
 	[217] = sys_statv,
 	[218] = sys_lstatv,
 	[219] = sys_fstatv,
+#ifndef VARIANT_DYLD
+	[220] = xsim_sys_getattrlist,
+#else
 	[220] = sys_getattrlist,
+#endif
 	[221] = sys_setattrlist,
 	[222] = sys_getdirentriesattr,
 	[223] = sys_exchangedata,
@@ -363,8 +512,16 @@ void* __bsd_syscall_table[600] = {
 	[239] = sys_fremovexattr,
 	[240] = sys_listxattr,
 	[241] = sys_flistxattr,
+#ifndef VARIANT_DYLD
+	[243] = xsim_sys_initgroups,
+#else
 	[243] = sys_initgroups,
+#endif
+#ifndef VARIANT_DYLD
+	[244] = xsim_sys_posix_spawn,
+#else
 	[244] = sys_posix_spawn,
+#endif
 	[254] = sys_semctl,
 	[255] = sys_semget,
 	[256] = sys_semop,
@@ -376,11 +533,23 @@ void* __bsd_syscall_table[600] = {
 	[271] = sys_sem_wait,
 	[272] = sys_sem_trywait,
 	[273] = sys_sem_post,
+#ifndef VARIANT_DYLD
+	[274] = xsim_sysctlbyname_bootargs,
+#else
 	[274] = sys_sysctlbyname,
+#endif
 	[282] = sys_chmod_extended,
 	[283] = sys_fchmod_extended,
+#ifndef VARIANT_DYLD
+	[285] = xsim_sys_settid,
+#else
 	[285] = sys_settid,
+#endif
+#ifndef VARIANT_DYLD
+	[286] = xsim_sys_gettid,
+#else
 	[286] = sys_gettid,
+#endif
 	[294] = sys_shared_region_check_np,
 	[301] = sys_psynch_mutexwait,
 	[302] = sys_psynch_mutexdrop,
@@ -392,7 +561,11 @@ void* __bsd_syscall_table[600] = {
 	[308] = sys_psynch_rw_unlock,
 	[310] = sys_getsid,
 	[312] = sys_psynch_cvclrprepost,
+#ifndef VARIANT_DYLD
+	[322] = xsim_sys_iopolicysys,
+#else
 	[322] = sys_iopolicysys,
+#endif
 	[327] = sys_issetugid,
 	[328] = sys_pthread_kill,
 	[329] = sys_sigprocmask, // __pthread_sigmask
@@ -401,7 +574,11 @@ void* __bsd_syscall_table[600] = {
 	[332] = sys_pthread_markcancel,
 	[333] = sys_pthread_canceled,
 	[334] = sys_semwait_signal,
+#ifndef VARIANT_DYLD
+	[336] = xsim_sys_proc_info,
+#else
 	[336] = sys_proc_info,
+#endif
 	[338] = sys_stat64,
 	[339] = sys_fstat64,
 	[340] = sys_lstat64,
@@ -416,7 +593,11 @@ void* __bsd_syscall_table[600] = {
 	[349] = sys_pthread_fchdir,
 	[357] = sys_getaudit_addr,
 	[358] = sys_setaudit_addr,
+#ifndef VARIANT_DYLD
+	[360] = xsim_sys_bsdthread_create,
+#else
 	[360] = sys_bsdthread_create,
+#endif
 	[361] = sys_bsdthread_terminate,
 	[362] = sys_kqueue,
 	[363] = sys_kevent,
@@ -434,19 +615,43 @@ void* __bsd_syscall_table[600] = {
 	[398] = sys_open_nocancel,
 	[399] = sys_close_nocancel,
 	[400] = sys_wait4_nocancel,
+#ifndef VARIANT_DYLD
+	[401] = xsim_sys_recvmsg_nocancel,
+#else
 	[401] = sys_recvmsg_nocancel,
+#endif
+#ifndef VARIANT_DYLD
+	[402] = xsim_sys_sendmsg_nocancel,
+#else
 	[402] = sys_sendmsg_nocancel,
+#endif
+#ifndef VARIANT_DYLD
+	[403] = xsim_sys_recvfrom_nocancel,
+#else
 	[403] = sys_recvfrom_nocancel,
+#endif
+#ifndef VARIANT_DYLD
+	[404] = xsim_sys_accept_nocancel,
+#else
 	[404] = sys_accept_nocancel,
+#endif
 	[405] = sys_msync_nocancel,
 	[406] = sys_fcntl_nocancel,
 	[407] = sys_select_nocancel,
 	[408] = sys_fsync_nocancel,
+#ifndef VARIANT_DYLD
+	[409] = xsim_sys_connect_nocancel,
+#else
 	[409] = sys_connect_nocancel,
+#endif
 	[410] = sys_sigsuspend_nocancel,
 	[411] = sys_readv_nocancel,
 	[412] = sys_writev_nocancel,
+#ifndef VARIANT_DYLD
+	[413] = xsim_sys_sendto_nocancel,
+#else
 	[413] = sys_sendto_nocancel,
+#endif
 	[414] = sys_pread_nocancel,
 	[415] = sys_pwrite_nocancel,
 	[417] = sys_poll_nocancel,
@@ -456,8 +661,16 @@ void* __bsd_syscall_table[600] = {
 	[427] = sys_fsgetpath,
 	[428] = sys_audit_session_self,
 	[429] = sys_audit_session_join,
+#ifndef VARIANT_DYLD
+	[430] = xsim_sys_fileport_makeport,
+#else
 	[430] = sys_fileport_makeport,
+#endif
+#ifndef VARIANT_DYLD
+	[431] = xsim_sys_fileport_makefd,
+#else
 	[431] = sys_fileport_makefd,
+#endif
 	[432] = sys_audit_session_port,
 	[441] = sys_guarded_open_np,
 	[442] = sys_guarded_close_np,
@@ -477,7 +690,11 @@ void* __bsd_syscall_table[600] = {
 	[473] = sys_readlinkat,
 	[474] = sys_symlinkat,
 	[475] = sys_mkdirat,
+#ifndef VARIANT_DYLD
+	[476] = xsim_sys_getattrlistat,
+#else
 	[476] = sys_getattrlistat,
+#endif
 	[478] = sys_bsdthread_ctl,
 	[483] = sys_csrctl,
 	[500] = sys_getentropy,
@@ -486,4 +703,32 @@ void* __bsd_syscall_table[600] = {
 	[517] = sys_fclonefileat,
 	[521] = sys_abort_with_payload,
 	[524] = sys_setattrlistat,
+#ifndef VARIANT_DYLD
+	[126] = xsim_sys_setreuid,
+#else
+#endif
+#ifndef VARIANT_DYLD
+	[127] = xsim_sys_setregid,
+#else
+#endif
+#ifndef VARIANT_DYLD
+	[284] = xsim_sys_access_extended,
+#else
+#endif
+#ifndef VARIANT_DYLD
+	[375] = xsim_sys_kevent_id,
+#else
+#endif
+#ifndef VARIANT_DYLD
+	[381] = xsim_sys_sandbox_ms,
+#else
+#endif
+#ifndef VARIANT_DYLD
+	[488] = xsim_sys_renameatx_np,
+#else
+#endif
+#ifndef VARIANT_DYLD
+	[530] = xsim_sys_kqueue_workloop_ctl,
+#else
+#endif
 };

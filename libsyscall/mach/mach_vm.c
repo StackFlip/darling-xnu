@@ -1,3 +1,9 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_mach_vm_deallocate mach_vm_deallocate
+#define xsim_original_mach_vm_map mach_vm_map
+#define xsim_original_mach_vm_protect mach_vm_protect
+#define xsim_original_mach_vm_purgable_control mach_vm_purgable_control
+#endif
 /*
  * Copyright (c) 2011 Apple Inc. All rights reserved.
  *
@@ -43,6 +49,22 @@
 
 malloc_logger_t *__syscall_logger = NULL;   // This may get set by Libc's malloc stack logging initialization code.
 
+kern_return_t mach_vm_purgable_control(
+	mach_port_name_t        target,
+	mach_vm_offset_t        address,
+	vm_purgable_t           control,
+	int                     *state);
+kern_return_t mach_vm_protect(
+	mach_port_name_t task,
+	mach_vm_address_t address,
+	mach_vm_size_t size,
+	boolean_t set_maximum,
+	vm_prot_t new_protection);
+kern_return_t mach_vm_deallocate(
+	mach_port_name_t target,
+	mach_vm_address_t address,
+	mach_vm_size_t size);
+
 kern_return_t
 mach_vm_allocate(
 	mach_port_name_t target,
@@ -67,7 +89,7 @@ mach_vm_allocate(
 }
 
 kern_return_t
-mach_vm_deallocate(
+__attribute__((visibility("default"))) xsim_original_mach_vm_deallocate(
 	mach_port_name_t target,
 	mach_vm_address_t address,
 	mach_vm_size_t size)
@@ -88,7 +110,7 @@ mach_vm_deallocate(
 }
 
 kern_return_t
-mach_vm_protect(
+__attribute__((visibility("default"))) xsim_original_mach_vm_protect(
 	mach_port_name_t task,
 	mach_vm_address_t address,
 	mach_vm_size_t size,
@@ -158,7 +180,7 @@ vm_protect(
 }
 
 kern_return_t
-mach_vm_map(
+__attribute__((visibility("default"))) xsim_original_mach_vm_map(
 	mach_port_name_t target,
 	mach_vm_address_t *address,
 	mach_vm_size_t size,
@@ -384,7 +406,7 @@ vm_read(
 }
 
 kern_return_t
-mach_vm_purgable_control(
+__attribute__((visibility("default"))) xsim_original_mach_vm_purgable_control(
 	mach_port_name_t        target,
 	mach_vm_offset_t        address,
 	vm_purgable_t           control,

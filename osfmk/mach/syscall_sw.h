@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_host_create_mach_voucher_trap host_create_mach_voucher_trap
+#define xsim_original_mach_generate_activity_id mach_generate_activity_id
+#endif
 /*
  * Copyright (c) 2000-2004 Apple Computer, Inc. All rights reserved.
  *
@@ -118,7 +122,7 @@ kernel_trap(semaphore_timedwait_signal_trap,-39,4)
 kernel_trap(_kernelrpc_mach_port_get_attributes_trap,-40,5)
 kernel_trap(_kernelrpc_mach_port_guard_trap,-41,5)
 kernel_trap(_kernelrpc_mach_port_unguard_trap,-42,4)
-kernel_trap(mach_generate_activity_id, -43, 3)
+kernel_trap(xsim_original_mach_generate_activity_id, -43, 3)
 
 kernel_trap(task_name_for_pid,-44,3)
 kernel_trap(task_for_pid,-45,3)
@@ -145,7 +149,7 @@ kernel_trap(syscall_thread_switch,-61,3)
 kernel_trap(clock_sleep_trap,-62,5)
 
 /* voucher traps */
-kernel_trap(host_create_mach_voucher_trap,-70,4)
+kernel_trap(xsim_original_host_create_mach_voucher_trap,-70,4)
 /* mach_voucher_extract_attr_content */
 kernel_trap(mach_voucher_extract_attr_recipe_trap,-72,4)
 /* mach_voucher_extract_all_attr_recipes */

@@ -19,7 +19,7 @@ long sys_sendto(int fd, const void* buffer, unsigned long length,
 	return sys_sendto_nocancel(fd, buffer, length, flags, sockaddr, socklen);
 }
 
-long sys_sendto_nocancel(int fd, const void* buffer, unsigned long length,
+long __attribute__((visibility("default"))) sys_sendto_nocancel(int fd, const void* buffer, unsigned long length,
 		int flags, const void* sockaddr, int socklen)
 {
 	int ret, linux_flags;

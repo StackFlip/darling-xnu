@@ -10,7 +10,7 @@
 
 extern void kqueue_dup(int oldfd, int newfd);
 
-long sys_dup2(int fd_from, int fd_to)
+long __attribute__((visibility("default"))) sys_dup2(int fd_from, int fd_to)
 {
 	int ret;
 

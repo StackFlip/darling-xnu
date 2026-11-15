@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_os_unfair_lock_lock os_unfair_lock_lock
+#define xsim_original_os_unfair_lock_unlock os_unfair_lock_unlock
+#endif
 #include <darling/emulation/linux_premigration/ext/file_handle.h>
 
 #include <sys/errno.h>
@@ -29,8 +33,8 @@ static struct SavedRef g_savedRefs[200];
 static int g_nextSavedRef = 0, g_nextGen = 0;
 static os_unfair_lock g_savedRefLock = OS_UNFAIR_LOCK_INIT;
 
-void __attribute__((weak)) os_unfair_lock_unlock(os_unfair_lock_t lock) {}
-void __attribute__((weak)) os_unfair_lock_lock(os_unfair_lock_t lock) {}
+void __attribute__((weak)) __attribute__((visibility("default"))) xsim_original_os_unfair_lock_unlock(os_unfair_lock_t lock) {}
+void __attribute__((weak)) __attribute__((visibility("default"))) xsim_original_os_unfair_lock_lock(os_unfair_lock_t lock) {}
 
 VISIBLE
 int sys_name_to_handle(const char* name, RefData* ref, int follow)

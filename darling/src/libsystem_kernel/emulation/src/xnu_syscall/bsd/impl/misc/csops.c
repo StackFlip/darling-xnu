@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_csops sys_csops
+#define xsim_original_sys_csops_audittoken sys_csops_audittoken
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/csops.h>
 
 #include <stdint.h>
@@ -8,7 +12,7 @@
 
 // TODO: actually implement this
 // this is just a dummy implementation for now that returns no actual data for any operation
-long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+long __attribute__((visibility("default"))) xsim_original_sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
 	int ret = 0;
 
 	switch (ops) {
@@ -32,7 +36,7 @@ long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
 }
 
 // also more or less a stub
-long sys_csops_audittoken(int pid, unsigned int ops, void* useraddr, size_t usersize, audit_token_t* audit_token) {
+long __attribute__((visibility("default"))) xsim_original_sys_csops_audittoken(int pid, unsigned int ops, void* useraddr, size_t usersize, audit_token_t* audit_token) {
 	// just defer to the regular csops
 	return sys_csops(pid, ops, useraddr, usersize);
 }

@@ -168,7 +168,7 @@ static void init_vchroot_path(void)
 #endif
 }
 
-int vchroot_expand(struct vchroot_expand_args* args)
+int __attribute__((visibility("default"))) vchroot_expand(struct vchroot_expand_args* args)
 {
 	struct context ctxt;
 
@@ -523,7 +523,7 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 	return 0;
 }
 
-int vchroot_unexpand(struct vchroot_unexpand_args* args)
+int __attribute__((visibility("default"))) vchroot_unexpand(struct vchroot_unexpand_args* args)
 {
 	if (memcmp(args->path, prefix_path, prefix_path_len) == 0)
 	{

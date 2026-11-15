@@ -1,0 +1,8 @@
+--- !tapi-tbd-v2
+archs: [ x86_64 ]
+platform: macosx
+install-name: /usr/lib/system/libxsim_mk_timer.dylib
+exports:
+  - archs: [ x86_64 ]
+    symbols: [ _xsim_mk_timer_arm_leeway, _xsim_timer_raw___dserver_rpc_hooks_printf, _xsim_timer_raw___dserver_socket_address, _xsim_timer_raw___simple_abort, _xsim_timer_raw___simple_printf, _xsim_timer_raw_close_internal, _xsim_timer_raw_linux_syscall, _xsim_timer_raw_mach_driver_get_fd, _xsim_timer_raw_sys_sigprocmask ]
+...

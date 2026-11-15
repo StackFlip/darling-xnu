@@ -19,7 +19,7 @@ long sys_accept(int fd, void* from, int* socklen)
 	return sys_accept_nocancel(fd, from, socklen);
 }
 
-long sys_accept_nocancel(int fd, void* from, int* socklen)
+long __attribute__((visibility("default"))) sys_accept_nocancel(int fd, void* from, int* socklen)
 {
 	int ret;
 	struct sockaddr_fixup* fixed;

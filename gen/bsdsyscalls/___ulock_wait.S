@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original___ulock_wait __ulock_wait
+#endif
 #define __SYSCALL_32BIT_ARG_BYTES 20
 #include "SYS.h"
 
@@ -6,12 +9,12 @@
 #endif
 
 #if defined(__arm64__)
-MI_ENTRY_POINT(___ulock_wait)
+MI_ENTRY_POINT(_xsim_original___ulock_wait)
 SYSCALL_NONAME(ulock_wait, 4, cerror_nocancel)
 ret
 #else
 #if defined(__arm64__) || defined(__i386__) || defined(__x86_64__) || defined(__ppc__)
-__SYSCALL2(___ulock_wait, ulock_wait, 4, cerror_nocancel)
+__SYSCALL2(_xsim_original___ulock_wait, ulock_wait, 4, cerror_nocancel)
 #endif
 
 #endif

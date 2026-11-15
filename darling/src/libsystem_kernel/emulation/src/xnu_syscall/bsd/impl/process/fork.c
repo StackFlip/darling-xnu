@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_fork sys_fork
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/process/fork.h>
 
 #include <_libkernel_init.h>
@@ -18,7 +21,7 @@
 
 extern _libkernel_functions_t _libkernel_functions;
 
-long sys_fork(void)
+long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 {
 	int ret;
 	int wdfd = get_perthread_wd();

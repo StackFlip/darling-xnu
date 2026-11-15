@@ -1,3 +1,9 @@
+extern int kqueue_close(int);
+extern void kqueue_closed_fd(int);
+#ifdef VARIANT_DYLD
+#define xsim_original_kqueue_close kqueue_close
+#define xsim_original_kqueue_closed_fd kqueue_closed_fd
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 
 #include <darling/emulation/common/base.h>
@@ -10,11 +16,11 @@
 
 __attribute__((weak))
 __attribute__((visibility("default")))
-int kqueue_close(int kq) { return 0; }
+int __attribute__((visibility("default"))) xsim_original_kqueue_close(int kq) { return 0; }
 
 __attribute__((weak))
 __attribute__((visibility("default")))
-void kqueue_closed_fd(int fd) {}
+void __attribute__((visibility("default"))) xsim_original_kqueue_closed_fd(int fd) {}
 
 long sys_close(int fd)
 {
@@ -47,7 +53,7 @@ long sys_close_nocancel(int fd)
 	return ret;
 }
 
-long close_internal(int fd)
+long __attribute__((visibility("default"))) close_internal(int fd)
 {
 	int ret;
 

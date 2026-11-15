@@ -9,7 +9,7 @@
 
 static inline int spchow_bsd_to_linux(int how) { return how-1; }
 
-long sys_sigprocmask(int how, const sigset_t* set, sigset_t* oldset)
+long __attribute__((visibility("default"))) sys_sigprocmask(int how, const sigset_t* set, sigset_t* oldset)
 {
 	int ret, linux_how;
 	linux_sigset_t in, out;

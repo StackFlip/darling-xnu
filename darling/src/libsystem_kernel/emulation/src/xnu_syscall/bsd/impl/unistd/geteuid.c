@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_geteuid sys_geteuid
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/geteuid.h>
 
 #include <stddef.h>
@@ -8,7 +11,7 @@
 
 #include <darlingserver/rpc.h>
 
-long sys_geteuid(void)
+long __attribute__((visibility("default"))) xsim_original_sys_geteuid(void)
 {
 	int32_t uid;
 	__getuidgid(&uid, NULL);

@@ -44,7 +44,7 @@
 
 extern _libkernel_functions_t _libkernel_functions;
 
-long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
+long __attribute__((visibility("default"))) sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
 		char** argvp, char** envp)
 {
 	int ret, my_pid;

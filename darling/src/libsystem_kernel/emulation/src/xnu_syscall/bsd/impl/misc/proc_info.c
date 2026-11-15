@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_proc_info sys_proc_info
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/proc_info.h>
 
 #define PRIVATE 1
@@ -44,7 +47,7 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 extern int strncmp (const char * str1, const char * str2, __SIZE_TYPE__ num);
 extern char *strchr(char *str, int character);
 
-long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
+long __attribute__((visibility("default"))) xsim_original_sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
 		uint64_t arg, void* buffer, int32_t bufsize)
 {
 	switch (callnum)

@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_kevent_qos sys_kevent_qos
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_qos.h>
 
 #include <stddef.h>
@@ -20,7 +23,7 @@ extern void* memmove(void* dst, const void* src, __SIZE_TYPE__ n);
 static void kevent_qos_to_64(const struct kevent_qos_s *ev, struct kevent64_s* ev64);
 static void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev);
 
-long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
+long __attribute__((visibility("default"))) xsim_original_sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
 			struct	kevent_qos_s *eventlist, int nevents,
 			void* data_out, unsigned long* data_available, unsigned int flags)
 {

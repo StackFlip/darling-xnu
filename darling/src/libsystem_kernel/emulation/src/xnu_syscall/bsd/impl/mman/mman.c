@@ -1,3 +1,8 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_mmap sys_mmap
+#define xsim_original_sys_mprotect sys_mprotect
+#define xsim_original_sys_munmap sys_munmap
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 
 #include <sys/errno.h>
@@ -21,7 +26,7 @@ static int prot_bsd_to_linux(int prot)
 	return linux_prot;
 }
 
-void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long pos)
+void* __attribute__((visibility("default"))) xsim_original_sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long pos)
 {
 	int linux_prot;
 	int linux_flags = 0;
@@ -57,7 +62,7 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 	return ret;
 }
 
-long sys_munmap(void* addr, unsigned long len)
+long __attribute__((visibility("default"))) xsim_original_sys_munmap(void* addr, unsigned long len)
 {
 	int ret;
 
@@ -68,7 +73,7 @@ long sys_munmap(void* addr, unsigned long len)
 	return ret;
 }
 
-long sys_mprotect(void* addr, unsigned long len, int prot)
+long __attribute__((visibility("default"))) xsim_original_sys_mprotect(void* addr, unsigned long len, int prot)
 {
 	int linux_prot, ret;
 

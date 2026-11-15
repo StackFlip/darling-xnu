@@ -4,7 +4,7 @@
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
-long sys_fchdir(int fd)
+long __attribute__((visibility("default"))) sys_fchdir(int fd)
 {
 	int ret;
 

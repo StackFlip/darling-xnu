@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_kill sys_kill
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
 
 #include <sys/errno.h>
@@ -11,7 +14,7 @@
 
 extern int getpid(void);
 
-long sys_kill(int pid, int signum, int posix)
+long __attribute__((visibility("default"))) xsim_original_sys_kill(int pid, int signum, int posix)
 {
 	int ret, linux_signum;
 

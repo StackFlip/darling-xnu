@@ -266,7 +266,7 @@ strstr(const char *s, const char *find)
 
 static const struct _libkernel_voucher_functions
     _libkernel_voucher_functions_empty;
-static _libkernel_voucher_functions_t _libkernel_voucher_functions =
+__attribute__((visibility("default"))) _libkernel_voucher_functions_t _libkernel_voucher_functions =
     &_libkernel_voucher_functions_empty;
 
 kern_return_t

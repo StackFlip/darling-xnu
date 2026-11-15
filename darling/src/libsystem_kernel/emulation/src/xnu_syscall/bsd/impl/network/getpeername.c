@@ -12,7 +12,7 @@ extern __SIZE_TYPE__ strlen(const char* src);
 extern char* strcpy(char* dest, const char* src);
 extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 
-long sys_getpeername(int fd, void* asa, int* socklen)
+long __attribute__((visibility("default"))) sys_getpeername(int fd, void* asa, int* socklen)
 {
 	int ret;
 	struct sockaddr_fixup* fixed;

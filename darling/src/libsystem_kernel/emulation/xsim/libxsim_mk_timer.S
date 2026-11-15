@@ -1,0 +1,28 @@
+.text
+.globl _xsim_mk_timer_arm_leeway
+_xsim_mk_timer_arm_leeway:
+ ud2
+.globl _xsim_timer_raw___dserver_rpc_hooks_printf
+_xsim_timer_raw___dserver_rpc_hooks_printf:
+ ud2
+.globl _xsim_timer_raw___dserver_socket_address
+_xsim_timer_raw___dserver_socket_address:
+ ud2
+.globl _xsim_timer_raw___simple_abort
+_xsim_timer_raw___simple_abort:
+ ud2
+.globl _xsim_timer_raw___simple_printf
+_xsim_timer_raw___simple_printf:
+ ud2
+.globl _xsim_timer_raw_close_internal
+_xsim_timer_raw_close_internal:
+ ud2
+.globl _xsim_timer_raw_linux_syscall
+_xsim_timer_raw_linux_syscall:
+ ud2
+.globl _xsim_timer_raw_mach_driver_get_fd
+_xsim_timer_raw_mach_driver_get_fd:
+ ud2
+.globl _xsim_timer_raw_sys_sigprocmask
+_xsim_timer_raw_sys_sigprocmask:
+ ud2

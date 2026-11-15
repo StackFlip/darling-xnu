@@ -9,7 +9,7 @@
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
-long sys_ulock_wake(uint32_t operation, void* addr, uint64_t wake_value)
+long __attribute__((visibility("default"))) sys_ulock_wake(uint32_t operation, void* addr, uint64_t wake_value)
 {
 	int ret, op;
 	bool no_errno = operation & XNU_ULF_NO_ERRNO;

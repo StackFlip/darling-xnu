@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_setuid sys_setuid
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/setuid.h>
 
 #include <stddef.h>
@@ -8,7 +11,7 @@
 
 #include <darlingserver/rpc.h>
 
-long sys_setuid(int uid)
+long __attribute__((visibility("default"))) xsim_original_sys_setuid(int uid)
 {
 	return __setuidgid(uid, -1);
 }

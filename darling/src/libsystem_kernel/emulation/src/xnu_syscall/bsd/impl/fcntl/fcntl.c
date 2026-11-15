@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define sys_fcntl_nocancel xsim_dyld_fcntl_original
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 
 #include <sys/errno.h>
@@ -303,7 +306,7 @@ static long fcntl_ofd_lock(int fd, int cmd, long arg)
 	return ret;
 }
 
-long sys_fcntl(int fd, int cmd, long arg)
+long __attribute__((visibility("default"))) sys_fcntl(int fd, int cmd, long arg)
 {
 	CANCELATION_POINT();
 	return sys_fcntl_nocancel(fd, cmd, arg);
@@ -400,3 +403,9 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 
 	return ret;
 }
+
+#ifdef VARIANT_DYLD
+#undef sys_fcntl_nocancel
+extern long xsim_fcntl(int, int, long);
+long sys_fcntl_nocancel(int fd, int cmd, long argument) { return xsim_fcntl(fd, cmd, argument); }
+#endif

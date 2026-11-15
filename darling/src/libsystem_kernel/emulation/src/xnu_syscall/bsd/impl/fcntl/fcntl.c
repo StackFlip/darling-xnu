@@ -1,6 +1,3 @@
-#ifdef VARIANT_DYLD
-#define sys_fcntl_nocancel xsim_dyld_fcntl_original
-#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 
 #include <sys/errno.h>
@@ -312,7 +309,11 @@ long __attribute__((visibility("default"))) sys_fcntl(int fd, int cmd, long arg)
 	return sys_fcntl_nocancel(fd, cmd, arg);
 }
 
+#ifdef VARIANT_DYLD
+long xsim_dyld_fcntl_original(int fd, int cmd, long arg)
+#else
 long sys_fcntl_nocancel(int fd, int cmd, long arg)
+#endif
 {
 	int ret, linux_cmd = cmd_bsd_to_linux(cmd);
 	long original_arg = arg;

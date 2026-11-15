@@ -34,21 +34,26 @@ ___ulock_wake:
 ___libkernel_init:
  jmpq *_xsim_libkernel_init@GOTPCREL(%rip)
 .globl _os_unfair_lock_unlock
+.weak_definition _os_unfair_lock_unlock
 _os_unfair_lock_unlock:
  jmpq *_xsim_os_unfair_lock_unlock@GOTPCREL(%rip)
 .globl _os_unfair_lock_lock
+.weak_definition _os_unfair_lock_lock
 _os_unfair_lock_lock:
  jmpq *_xsim_os_unfair_lock_lock@GOTPCREL(%rip)
 .globl _kevent_impl
+.weak_definition _kevent_impl
 _kevent_impl:
  jmpq *_xsim_kevent_impl@GOTPCREL(%rip)
 .globl _kevent64_impl
+.weak_definition _kevent64_impl
 _kevent64_impl:
  jmpq *_xsim_kevent64_impl@GOTPCREL(%rip)
 .globl _sys_kevent_qos
 _sys_kevent_qos:
  jmpq *_xsim_sys_kevent_qos@GOTPCREL(%rip)
 .globl _kqueue_impl
+.weak_definition _kqueue_impl
 _kqueue_impl:
  jmpq *_xsim_kqueue_impl@GOTPCREL(%rip)
 .globl _sys_csops
@@ -79,12 +84,15 @@ _sys_setpriority:
 _sys_kill:
  jmpq *_xsim_process_kill@GOTPCREL(%rip)
 .globl _kqueue_close
+.weak_definition _kqueue_close
 _kqueue_close:
  jmpq *_xsim_kqueue_close@GOTPCREL(%rip)
 .globl _kqueue_closed_fd
+.weak_definition _kqueue_closed_fd
 _kqueue_closed_fd:
  jmpq *_xsim_workqueue_closed_fd@GOTPCREL(%rip)
 .globl _kqueue_dup
+.weak_definition _kqueue_dup
 _kqueue_dup:
  jmpq *_xsim_kqueue_dup@GOTPCREL(%rip)
 .globl _sys_getegid

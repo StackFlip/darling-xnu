@@ -100,5 +100,12 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
 	}
 
 	close_internal(fd);
+	if (buf->f_mntonname[0] != '\0')
+	{
+		struct vchroot_unexpand_args uargs;
+		strlcpy(uargs.path, buf->f_mntonname, sizeof(uargs.path));
+		if (vchroot_unexpand(&uargs) == 0)
+			strlcpy(buf->f_mntonname, uargs.path, sizeof(buf->f_mntonname));
+	}
 	return 0;
 }

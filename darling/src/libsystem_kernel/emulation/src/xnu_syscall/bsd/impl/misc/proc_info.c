@@ -34,6 +34,14 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/readline.h>
 
 #include <darlingserver/rpc.h>
+#ifndef VARIANT_DYLD
+#include <sys/_types/_iovec_t.h>
+#include <darling/emulation/xnu_syscall/bsd/bsd_syscall_table.h>
+#include <darling/emulation/conversion/duct_errno.h>
+#include <darling/emulation/conversion/network/recvmsg.h>
+#include <darling/emulation/conversion/network/getsockopt.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/signal/sigprocmask.h>
+#endif
 
 #define LINUX_PR_SET_NAME 15
 
@@ -654,27 +662,36 @@ static bool parse_smaps_firstline(
 
 static long _proc_pidinfo_pathinfo(int32_t pid, void* buffer, int32_t bufsize)
 {
+	if (!buffer)
+		return -EFAULT;
+	if (bufsize <= 0)
+		return -ENOMEM;
+
 	struct vchroot_unexpand_args args;
-	uint64_t fullLength;
+	args.path[0] = '\0';
+	uint64_t fullLength = 0;
 
 	int rv = dserver_rpc_get_executable_path(pid, args.path, sizeof(args.path), &fullLength);
 
-	if (rv < 0) 
-	{
-		__simple_printf("dserver_rpc_get_executable_path failed internally: %d\n", rv);
-		__simple_abort();
-	}
-	else if (rv > 0) 
-	{
+	if (rv < 0)
+		return errno_linux_to_bsd(rv);
+	else if (rv > 0)
 		return -rv;
-	}
+
+	args.path[sizeof(args.path) - 1] = '\0';
+	if (args.path[0] == '\0')
+		return -ESRCH;
 
 	rv = vchroot_unexpand(&args);
-	if (rv != 0)
-		return rv;
+	if (rv < 0)
+		return errno_linux_to_bsd(rv);
 
-	strncpy(buffer, args.path, bufsize);
-	return strlen(args.path);
+	size_t len = strlen(args.path);
+	if (len + 1 > (size_t)bufsize)
+		return -ENOMEM;
+
+	memcpy(buffer, args.path, len + 1);
+	return (long)len;
 }
 
 static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize)
@@ -830,3 +847,152 @@ bail:
 	close_internal(fd);
 	return count * sizeof(uint64_t);
 }
+
+#ifndef VARIANT_DYLD
+#define XSIM_PIF_COMPARE_IDVERSION 0x1u
+#define XSIM_PIF_COMPARE_UNIQUEID 0x2u
+#define XSIM_DSERVER_CALLNUM_PROC_VERIFY_ID 0x5853000BU
+
+struct xsim_proc_verify_id_req {
+	uint32_t number;
+	int32_t pid;
+	int32_t tid;
+	uint32_t architecture;
+	int32_t target_pid;
+	uint32_t flags;
+	uint64_t ext_id;
+};
+
+struct xsim_proc_verify_id_reply {
+	uint32_t number;
+	int32_t code;
+};
+
+static void xsim_proc_verify_close_cmsg_fds(struct linux_msghdr* msg)
+{
+	if (!msg->msg_control || msg->msg_controllen < sizeof(struct linux_cmsghdr))
+		return;
+
+	struct linux_cmsghdr* cmsg = (struct linux_cmsghdr*)msg->msg_control;
+	if (cmsg->cmsg_level != LINUX_SOL_SOCKET || cmsg->cmsg_type != 1 ||
+	    cmsg->cmsg_len <= LINUX_CMSG_LEN(0) ||
+	    cmsg->cmsg_len > msg->msg_controllen)
+		return;
+
+	size_t n = (cmsg->cmsg_len - LINUX_CMSG_LEN(0)) / sizeof(int);
+	for (size_t i = 0; i < n; ++i)
+	{
+		int rfd = -1;
+		unsigned char* src = &cmsg->cmsg_data[i * sizeof(int)];
+		unsigned char* dst = (unsigned char*)&rfd;
+		for (size_t b = 0; b < sizeof(int); ++b)
+			dst[b] = src[b];
+		if (rfd >= 0)
+			LINUX_SYSCALL1(__NR_close, rfd);
+	}
+}
+
+static long xsim_dserver_proc_verify_id(int32_t target_pid, uint32_t flags, uint64_t ext_id)
+{
+	int sock = __dserver_per_thread_socket();
+	const void* addr = __dserver_socket_address();
+	if (sock < 0 || !addr)
+		return -ENOSYS;
+
+	struct xsim_proc_verify_id_req req;
+	req.number = XSIM_DSERVER_CALLNUM_PROC_VERIFY_ID;
+	req.pid = (int32_t)LINUX_SYSCALL0(__NR_getpid);
+	req.tid = (int32_t)LINUX_SYSCALL(__NR_gettid);
+#if defined(__x86_64__)
+	req.architecture = 2u;
+#elif defined(__i386__)
+	req.architecture = 1u;
+#else
+	req.architecture = 0u;
+#endif
+	req.target_pid = target_pid;
+	req.flags = flags;
+	req.ext_id = ext_id;
+
+	struct iovec call_iov;
+	call_iov.iov_base = &req;
+	call_iov.iov_len = sizeof(req);
+
+	struct linux_msghdr callmsg;
+	callmsg.msg_name = (void*)addr;
+	callmsg.msg_namelen = 110;
+	callmsg.msg_iov = &call_iov;
+	callmsg.msg_iovlen = 1;
+	callmsg.msg_control = NULL;
+	callmsg.msg_controllen = 0;
+	callmsg.msg_flags = 0;
+
+	struct xsim_proc_verify_id_reply reply;
+	reply.number = 0;
+	reply.code = 0;
+
+	struct iovec reply_iov;
+	reply_iov.iov_base = &reply;
+	reply_iov.iov_len = sizeof(reply);
+
+	unsigned char ctrl_buf[64];
+	struct linux_msghdr replymsg;
+	replymsg.msg_name = NULL;
+	replymsg.msg_namelen = 0;
+	replymsg.msg_iov = &reply_iov;
+	replymsg.msg_iovlen = 1;
+	replymsg.msg_control = ctrl_buf;
+	replymsg.msg_controllen = sizeof(ctrl_buf);
+	replymsg.msg_flags = 0;
+
+	sigset_t oldset;
+	sigset_t blockset = 0x7fffffff;
+	sys_sigprocmask(SIG_BLOCK, &blockset, &oldset);
+
+	long sret;
+	do {
+		sret = LINUX_SYSCALL(__NR_sendmsg, sock, &callmsg, 0);
+	} while (sret == -LINUX_EINTR);
+
+	long rret = -LINUX_EIO;
+	if (sret == (long)sizeof(req))
+	{
+		do {
+			replymsg.msg_controllen = sizeof(ctrl_buf);
+			rret = LINUX_SYSCALL(__NR_recvmsg, sock, &replymsg, 0);
+		} while (rret == -LINUX_EINTR);
+		xsim_proc_verify_close_cmsg_fds(&replymsg);
+	}
+
+	sys_sigprocmask(SIG_SETMASK, &oldset, NULL);
+
+	if (sret != (long)sizeof(req) || rret != (long)sizeof(reply) ||
+	    reply.number != XSIM_DSERVER_CALLNUM_PROC_VERIFY_ID)
+		return -ENOSYS;
+
+	return (long)reply.code;
+}
+
+long sys_proc_info_extended_id(int32_t callnum, int32_t pid, uint32_t flavor,
+		uint32_t flags, uint64_t ext_id, uint64_t arg, void* buffer, int32_t buffersize)
+{
+	if ((flags & ~(XSIM_PIF_COMPARE_IDVERSION | XSIM_PIF_COMPARE_UNIQUEID)) != 0)
+		return -EINVAL;
+	if ((flags & (XSIM_PIF_COMPARE_IDVERSION | XSIM_PIF_COMPARE_UNIQUEID)) ==
+	    (XSIM_PIF_COMPARE_IDVERSION | XSIM_PIF_COMPARE_UNIQUEID))
+		return -EINVAL;
+
+	if (callnum == 2 && flags != 0)
+	{
+		long vrc = xsim_dserver_proc_verify_id(pid, flags, ext_id);
+		if (vrc != 0)
+			return vrc;
+	}
+
+	typedef long (*xsim_proc_info_dispatch_fn)(uint32_t, int32_t, uint32_t, uint64_t, void*, int32_t);
+	xsim_proc_info_dispatch_fn fn = (xsim_proc_info_dispatch_fn)__bsd_syscall_table[336];
+	if (!fn)
+		return -ENOSYS;
+	return fn((uint32_t)callnum, pid, flavor, arg, buffer, buffersize);
+}
+#endif

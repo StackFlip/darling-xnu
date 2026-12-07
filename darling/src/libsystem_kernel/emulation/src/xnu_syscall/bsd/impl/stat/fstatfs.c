@@ -10,6 +10,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/readlink.h>
+#include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
@@ -97,5 +98,12 @@ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
 	}
 
 	close_internal(fd_m);
+	if (buf->f_mntonname[0] != '\0')
+	{
+		struct vchroot_unexpand_args uargs;
+		strlcpy(uargs.path, buf->f_mntonname, sizeof(uargs.path));
+		if (vchroot_unexpand(&uargs) == 0)
+			strlcpy(buf->f_mntonname, uargs.path, sizeof(buf->f_mntonname));
+	}
 	return 0;
 }

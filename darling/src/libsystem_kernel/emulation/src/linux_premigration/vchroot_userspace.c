@@ -525,9 +525,17 @@ int vchroot_fdpath(struct vchroot_fdpath_args* args)
 
 int __attribute__((visibility("default"))) vchroot_unexpand(struct vchroot_unexpand_args* args)
 {
-	if (memcmp(args->path, prefix_path, prefix_path_len) == 0)
+#ifndef TEST
+	if (prefix_path_len == -1)
+		init_vchroot_path();
+#endif
+
+	size_t plen = strlen(args->path);
+	if (prefix_path_len > 0 && plen >= (size_t)prefix_path_len &&
+	    memcmp(args->path, prefix_path, prefix_path_len) == 0 &&
+	    (args->path[prefix_path_len] == '\0' || args->path[prefix_path_len] == '/'))
 	{
-		int bytes = strlen(args->path + prefix_path_len) + 1;
+		size_t bytes = (plen - (size_t)prefix_path_len) + 1;
 		memmove(args->path, args->path + prefix_path_len, bytes);
 
 		if (args->path[0] == '\0')
@@ -535,7 +543,9 @@ int __attribute__((visibility("default"))) vchroot_unexpand(struct vchroot_unexp
 	}
 	else
 	{
-		int bytes = strlen(args->path) + 1;
+		size_t bytes = plen + 1;
+		if (bytes + sizeof(EXIT_PATH) - 1 > sizeof(args->path))
+			return -LINUX_ENAMETOOLONG;
 		memmove(args->path + sizeof(EXIT_PATH) - 1, args->path, bytes);
 		memcpy(args->path, EXIT_PATH, sizeof(EXIT_PATH) - 1);
 	}

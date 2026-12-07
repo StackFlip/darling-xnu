@@ -15,9 +15,7 @@ long __attribute__((visibility("default"))) sys_pthread_canceled(int action)
 	if (action == 0 && !uses_threads())
 		return -EINVAL;
 
-	int ret = dserver_rpc_pthread_canceled(action);
-	if (ret < 0)
-		ret = errno_linux_to_bsd(ret);
-
-	return ret;
+	/* No darlingserver pthread-cancellation backend exists; answer ENOSYS
+	 * directly without a synchronous Unix-socket round-trip per syscall. */
+	return -ENOSYS;
 }

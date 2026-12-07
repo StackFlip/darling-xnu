@@ -78,7 +78,7 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
 			case BSD_SO_LINGER_SEC:
 				*optname = LINUX_SO_LINGER; break;
 			case BSD_SO_NOSIGNAL:
-				*optname = 0; break; // FIXME: send() with MSG_NOSIGNAL...
+				*optname = 0; break;
 			default:
 				return -EINVAL;
 		}
@@ -90,12 +90,18 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
 			case BSD_TCP_NODELAY:
 			case BSD_TCP_MAXSEG:
 				break;
+			case BSD_TCP_NOPUSH:
+				*optname = LINUX_TCP_CORK; break;
 			case BSD_TCP_KEEPALIVE:
 				*optname = LINUX_TCP_KEEPIDLE; break;
+			case BSD_TCP_CONNECTIONTIMEOUT:
+				*optname = LINUX_TCP_USER_TIMEOUT; break;
 			case BSD_TCP_KEEPINTVL:
 				*optname = LINUX_TCP_KEEPINTVL; break;
 			case BSD_TCP_KEEPCNT:
 				*optname = LINUX_TCP_KEEPCNT; break;
+			case BSD_TCP_NOTSENT_LOWAT:
+				*optname = LINUX_TCP_NOTSENT_LOWAT; break;
 			default:
 				return -ENOTSUP;
 		}
@@ -129,6 +135,10 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
 				*optname = LINUX_IP_DROP_MEMBERSHIP; break;
 			case BSD_IP_RECVTTL:
 				*optname = LINUX_IP_RECVTTL; break;
+			case BSD_IP_PKTINFO:
+				*optname = LINUX_IP_PKTINFO; break;
+			case BSD_IP_DONTFRAG:
+				*optname = LINUX_IP_MTU_DISCOVER; break;
 			default:
 				return -ENOTSUP;
 		}
@@ -163,6 +173,18 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
 				*optname = LINUX_IPV6_2292RTHDR; break;
 			case BSD_IPV6_V6ONLY:
 				*optname = LINUX_IPV6_V6ONLY; break;
+			case BSD_IPV6_RECVTCLASS:
+				*optname = LINUX_IPV6_RECVTCLASS; break;
+			case BSD_IPV6_TCLASS:
+				*optname = LINUX_IPV6_TCLASS; break;
+			case BSD_IPV6_RECVHOPLIMIT:
+				*optname = LINUX_IPV6_RECVHOPLIMIT; break;
+			case BSD_IPV6_PKTINFO:
+				*optname = LINUX_IPV6_PKTINFO; break;
+			case BSD_IPV6_RECVPKTINFO:
+				*optname = LINUX_IPV6_RECVPKTINFO; break;
+			case BSD_IPV6_DONTFRAG:
+				*optname = LINUX_IPV6_DONTFRAG; break;
 			default:
 				return -ENOTSUP;
 		}

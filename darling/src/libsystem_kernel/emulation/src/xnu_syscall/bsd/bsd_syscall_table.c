@@ -916,6 +916,8 @@ void* __bsd_syscall_table[600] = {
 	[442] = sys_guarded_close_np,
 	[443] = sys_guarded_kqueue_np,
 	[444] = sys_change_fdguard_np,
+	[447] = sys_connectx,
+	[448] = sys_disconnectx,
 #ifndef VARIANT_DYLD
 	[461] = xsim_sys_getattrlistbulk,
 #else
@@ -949,6 +951,8 @@ void* __bsd_syscall_table[600] = {
 	[494] = sys_persona,
 	[499] = sys_work_interval_ctl,
 	[500] = sys_getentropy,
+	[501] = sys_necp_open,
+	[502] = sys_necp_client_action,
 	[515] = sys_ulock_wait,
 	[516] = sys_ulock_wake,
 	[517] = sys_fclonefileat,

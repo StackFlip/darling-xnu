@@ -34,9 +34,11 @@ long __attribute__((visibility("default"))) sys_accept_nocancel(int fd, void* fr
 		ret = errno_linux_to_bsd(ret);
 	else
 	{
-		fixed = (struct sockaddr_fixup*) from;
-		fixed->bsd_family = sfamily_linux_to_bsd(fixed->linux_family);
-		fixed->bsd_length = *socklen;
+		if (from && socklen && *socklen >= 2) {
+			fixed = (struct sockaddr_fixup*) from;
+			fixed->bsd_family = sfamily_linux_to_bsd(fixed->linux_family);
+			fixed->bsd_length = *socklen;
+		}
 
 		// on macOS (and BSD), accept-ed sockets inherit O_NONBLOCK
 		int parent_flags = sys_fcntl_nocancel(fd, F_GETFL, 0);

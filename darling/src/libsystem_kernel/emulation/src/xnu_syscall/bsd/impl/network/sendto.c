@@ -9,6 +9,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/network/socket.h>
 
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
 
@@ -23,11 +24,16 @@ long __attribute__((visibility("default"))) sys_sendto_nocancel(int fd, const vo
 		int flags, const void* sockaddr, int socklen)
 {
 	int ret, linux_flags;
+	long pfroute_ret = 0;
 
 	struct sockaddr_fixup* fixed = NULL;
 
 	if (socklen > 512)
 		return -EINVAL;
+
+	if (sockaddr == NULL && socklen == 0 &&
+	    xsim_pfroute_try_write(fd, buffer, length, &pfroute_ret))
+		return pfroute_ret;
 
 	if (sockaddr != NULL) {
 		fixed = __builtin_alloca(sockaddr_fixup_size_from_bsd(sockaddr, socklen));

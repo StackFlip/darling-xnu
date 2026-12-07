@@ -15,6 +15,8 @@ extern void kqueue_closed_fd(int);
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
+#include <darling/emulation/conversion/network/getsockopt.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/network/socket.h>
 
 __attribute__((weak))
 __attribute__((visibility("default")))
@@ -45,6 +47,10 @@ long xsim_close_fd_bypass_user_guard(int fd)
 		// this FD belongs to libkqueue and it will take care of closing it
 		return 0;
 	}
+
+	xsim_pfroute_on_close(fd);
+	xsim_necp_on_close(fd);
+	xsim_sockopt_on_close(fd);
 
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)

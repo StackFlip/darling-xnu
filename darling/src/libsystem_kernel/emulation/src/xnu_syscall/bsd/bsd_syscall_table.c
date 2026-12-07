@@ -915,6 +915,7 @@ void* __bsd_syscall_table[600] = {
 	[441] = sys_guarded_open_np,
 	[442] = sys_guarded_close_np,
 	[443] = sys_guarded_kqueue_np,
+	[444] = sys_change_fdguard_np,
 #ifndef VARIANT_DYLD
 	[461] = xsim_sys_getattrlistbulk,
 #else
@@ -941,6 +942,10 @@ void* __bsd_syscall_table[600] = {
 #endif
 	[478] = sys_bsdthread_ctl,
 	[483] = sys_csrctl,
+	[484] = sys_guarded_open_dprotected_np,
+	[485] = sys_guarded_write_np,
+	[486] = sys_guarded_pwrite_np,
+	[487] = sys_guarded_writev_np,
 	[494] = sys_persona,
 	[499] = sys_work_interval_ctl,
 	[500] = sys_getentropy,

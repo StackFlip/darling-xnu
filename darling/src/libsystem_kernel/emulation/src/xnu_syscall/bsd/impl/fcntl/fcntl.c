@@ -14,6 +14,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
 
 #ifndef O_NOFOLLOW
 #   define O_NOFOLLOW 0x0100
@@ -322,9 +323,16 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 	{
 		case F_CHECK_LV:
 			return 0;
+		case F_DUPFD:
+		case F_DUPFD_CLOEXEC:
+			if (xsim_fdguard_has_attr(fd, XSIM_GUARD_DUP))
+				return -EPERM;
+			break;
 		case F_SETFD:
 			if (arg & ~FD_CLOEXEC)
 				return -EINVAL;
+			if ((arg & FD_CLOEXEC) == 0 && xsim_fdguard_is_guarded(fd))
+				return -EPERM;
 			break;
 		case F_SETFL:
 			arg = oflags_bsd_to_linux(arg);

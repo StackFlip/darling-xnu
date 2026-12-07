@@ -8,11 +8,13 @@ extern void kqueue_closed_fd(int);
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/common/guarded/table.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
 
 __attribute__((weak))
 __attribute__((visibility("default")))
@@ -28,7 +30,7 @@ long sys_close(int fd)
 	return sys_close_nocancel(fd);
 }
 
-long sys_close_nocancel(int fd)
+long xsim_close_fd_bypass_user_guard(int fd)
 {
 	int ret;
 
@@ -51,6 +53,22 @@ long sys_close_nocancel(int fd)
 		kqueue_closed_fd(fd);
 
 	return ret;
+}
+
+long sys_close_nocancel(int fd)
+{
+	if (guard_table_check(fd, guard_flag_prevent_close)) {
+		// we should crash, actually.
+		// for now, let's silently (as far as the caller is concerned) ignore it.
+		__simple_kprintf("*** Someone tried to close a guarded FD (%d) via close! ***", fd);
+		return 0;
+	}
+
+	if (xsim_fdguard_has_attr(fd, XSIM_GUARD_CLOSE))
+		return -EPERM;
+
+	xsim_fdguard_remove_on_close(fd);
+	return xsim_close_fd_bypass_user_guard(fd);
 }
 
 long __attribute__((visibility("default"))) close_internal(int fd)

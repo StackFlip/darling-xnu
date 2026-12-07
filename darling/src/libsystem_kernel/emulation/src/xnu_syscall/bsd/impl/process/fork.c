@@ -16,6 +16,7 @@
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/common/guarded/table.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
 
 #include <darlingserver/rpc.h>
 
@@ -41,6 +42,7 @@ long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 		// we don't need to close it ourselves.
 		// that should also take care of closing descriptors for any other threads.
 		guard_table_postfork_child();
+		xsim_fdguard_postfork_child();
 
 		// create a new dserver RPC socket
 		__dserver_per_thread_socket_refresh();

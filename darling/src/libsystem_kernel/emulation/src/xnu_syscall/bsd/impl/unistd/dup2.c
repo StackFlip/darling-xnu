@@ -7,6 +7,7 @@
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/common/guarded/table.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
 
 extern void kqueue_dup(int oldfd, int newfd);
 
@@ -18,6 +19,11 @@ long __attribute__((visibility("default"))) sys_dup2(int fd_from, int fd_to)
 		__simple_kprintf("*** Someone tried to close a guarded FD (%d) via dup2! ***", fd_to);
 		__simple_abort();
 	}
+
+	if (xsim_fdguard_has_attr(fd_from, XSIM_GUARD_DUP))
+		return -EPERM;
+	if (fd_to != fd_from && xsim_fdguard_has_attr(fd_to, XSIM_GUARD_CLOSE))
+		return -EPERM;
 
 	#if defined(__NR_dup2)
 		ret = LINUX_SYSCALL2(__NR_dup2, fd_from, fd_to);
@@ -31,8 +37,11 @@ long __attribute__((visibility("default"))) sys_dup2(int fd_from, int fd_to)
 	#endif
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
-	else
+	else {
+		if (fd_to != fd_from)
+			xsim_fdguard_remove_on_close(fd_to);
 		kqueue_dup(fd_from, fd_to);
+	}
 
 	return ret;
 }

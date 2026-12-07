@@ -1,22 +1,29 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/removexattr.h>
 
-#include <darling/emulation/common/base.h>
-#include <darling/emulation/conversion/errno.h>
-#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
-
-#define XATTR_NOFOLLOW	1
+#define XSIM_XATTR_NEEDS_VCHROOT 1
+#include "xattr_user.h"
 
 long sys_removexattr(const char* path, const char* name, int options)
 {
 	int ret;
+	char prefixed[XSIM_XATTR_NAME_BUF];
+	struct vchroot_expand_args vc;
+
+	ret = xsim_xattr_prefix_name(name, prefixed, sizeof(prefixed));
+	if (ret < 0)
+		return ret;
+
+	ret = xsim_xattr_expand_path(path, options, &vc);
+	if (ret < 0)
+		return ret;
 
 	if (options & XATTR_NOFOLLOW)
-		ret = LINUX_SYSCALL(__NR_lremovexattr, path, name);
+		ret = LINUX_SYSCALL(__NR_lremovexattr, vc.path, prefixed);
 	else
-		ret = LINUX_SYSCALL(__NR_removexattr, path, name);
+		ret = LINUX_SYSCALL(__NR_removexattr, vc.path, prefixed);
 
 	if (ret < 0)
-		return errno_linux_to_bsd(ret);
+		return xsim_xattr_errno(ret);
 
 	return ret;
 }

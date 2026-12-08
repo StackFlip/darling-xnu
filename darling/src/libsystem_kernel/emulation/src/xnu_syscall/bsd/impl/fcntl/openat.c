@@ -5,6 +5,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/conversion/common_at.h>
@@ -22,6 +23,9 @@
 #endif
 #ifndef O_DIRECTORY
 #	define O_DIRECTORY 0x100000
+#endif
+#ifndef LINUX_O_PATH
+#	define LINUX_O_PATH 0x200000
 #endif
 
 extern int strcmp(const char *s1, const char *s2);
@@ -75,15 +79,21 @@ long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int m
 		return errno_linux_to_bsd(ret);
 	}
 
-	// when we're given O_SYMLINK, `oflags_bsd_to_linux` translates it into
-	// O_NOFOLLOW and O_PATH
-	// this is the only way to open the symlink itself on Linux
-	// unfortunately, this presents additional challenges
-	// only a select few Linux syscalls support O_PATH descriptors, which means
-	// that for other syscalls, we either have to check for this and use an
-	// `l` variant (e.g. `llistxattr` instead of `listxatrr`) or we're screwed
-
-	ret = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path, linux_flags, mode);
+	// XNU vfs_vnops.c:444,570 and vfs_subr.c:8358-8367: O_SYMLINK disables
+	// following a trailing symlink while opening non-symlinks (directories,
+	// regular files) as normal readable/writable descriptors. On Linux,
+	// try without O_PATH first (keeping O_NOFOLLOW) so getdents64,
+	// getattrlistbulk, lseek, and fgetxattr work; only fall back to
+	// O_PATH|O_NOFOLLOW when openat fails with -LINUX_ELOOP on a trailing
+	// symlink (and neither O_NOFOLLOW nor O_DIRECTORY was requested).
+	if (flags & BSD_O_SYMLINK) {
+		ret = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path, linux_flags & ~LINUX_O_PATH, mode);
+		if (ret == -LINUX_ELOOP && !(flags & BSD_O_NOFOLLOW) && !(flags & BSD_O_DIRECTORY)) {
+			ret = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path, linux_flags, mode);
+		}
+	} else {
+		ret = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path, linux_flags, mode);
+	}
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 

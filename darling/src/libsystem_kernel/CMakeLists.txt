@@ -96,6 +96,7 @@ set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias
 set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,_sys_bind,_xsim_raw_sys_bind")
 set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,_sys_bsdthread_create,_xsim_raw_sys_bsdthread_create")
 set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,_sys_connect_nocancel,_xsim_raw_sys_connect_nocancel")
+set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,_sys_fgetattrlist,_xsim_raw_sys_fgetattrlist")
 set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,_sys_getattrlistat,_xsim_raw_sys_getattrlistat")
 set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,_sys_getpeername,_xsim_raw_sys_getpeername")
 set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,_sys_getsockname,_xsim_raw_sys_getsockname")

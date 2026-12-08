@@ -24,6 +24,7 @@ extern void xsim_sys_setgid(void);
 extern void xsim_sys_setegid(void);
 extern void xsim_sys_seteuid(void);
 extern void xsim_sysctl_bootargs(void);
+extern void xsim_sys_fgetattrlist(void);
 extern void xsim_sys_getattrlist(void);
 extern void xsim_sys_getattrlistbulk(void);
 extern void xsim_sys_initgroups(void);
@@ -741,7 +742,11 @@ void* __bsd_syscall_table[600] = {
 	[225] = sys_searchfs,
 	[226] = sys_delete,
 	[227] = sys_copyfile,
+#ifndef VARIANT_DYLD
+	[228] = xsim_sys_fgetattrlist,
+#else
 	[228] = sys_fgetattrlist,
+#endif
 	[229] = sys_fsetattrlist,
 	[230] = sys_poll,
 	[234] = sys_getxattr,

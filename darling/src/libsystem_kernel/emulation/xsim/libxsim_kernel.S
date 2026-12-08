@@ -71,6 +71,9 @@ _xsim_identity_public_fstatfs:
 .globl _xsim_identity_public_fstatfs64
 _xsim_identity_public_fstatfs64:
  ud2
+.globl _xsim_identity_public_fgetattrlist
+_xsim_identity_public_fgetattrlist:
+ ud2
 .globl _xsim_identity_public_getattrlist
 _xsim_identity_public_getattrlist:
  ud2
@@ -277,6 +280,9 @@ _xsim_sys_fileport_makefd:
  ud2
 .globl _xsim_sys_fileport_makeport
 _xsim_sys_fileport_makeport:
+ ud2
+.globl _xsim_sys_fgetattrlist
+_xsim_sys_fgetattrlist:
  ud2
 .globl _xsim_sys_getattrlist
 _xsim_sys_getattrlist:

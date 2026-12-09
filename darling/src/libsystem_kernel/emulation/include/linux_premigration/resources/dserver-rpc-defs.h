@@ -56,9 +56,9 @@ struct linux_sockaddr_un {
 #define DSERVER_RPC_HOOKS_CMSG_DATA(cmsghdr) (&(cmsghdr)->cmsg_data[0])
 #define DSERVER_RPC_HOOKS_ATTRIBUTE static
 
-#define dserver_rpc_hooks_get_pid() ((int)LINUX_SYSCALL0(__NR_getpid))
+#define dserver_rpc_hooks_get_pid() __darling_fast_getpid()
 
-#define dserver_rpc_hooks_get_tid() ((int)LINUX_SYSCALL(__NR_gettid))
+#define dserver_rpc_hooks_get_tid() __darling_fast_gettid()
 
 #if __x86_64__
 	#define dserver_rpc_hooks_get_architecture() dserver_rpc_architecture_x86_64

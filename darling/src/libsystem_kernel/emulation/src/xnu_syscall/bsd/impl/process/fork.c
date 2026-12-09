@@ -37,6 +37,7 @@ long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 	else if (ret == 0)
 	{
 		// in the child
+		__darling_postfork_pid_tid();
 
 		// the old RPC FD will be closed in `guard_table_postfork_child`;
 		// we don't need to close it ourselves.

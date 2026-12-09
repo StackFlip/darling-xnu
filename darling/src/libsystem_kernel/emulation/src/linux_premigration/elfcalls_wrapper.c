@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 
 #include <darling/emulation/common/simple.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
 extern struct elf_calls* _elfcalls;
 
@@ -105,3 +106,39 @@ int __dserver_process_lifetime_pipe_refresh(void) {
 void __dserver_close_process_lifetime_pipe(int fd) {
 	return elfcalls()->dserver_close_process_lifetime_pipe(fd);
 };
+
+int __linux_vdso_clock_gettime(int clockid, void* tp) {
+	struct elf_calls* ec = _elfcalls;
+	if (__builtin_expect(ec != NULL && ec->linux_clock_gettime != NULL, 1))
+		return ec->linux_clock_gettime(clockid, tp);
+	return (int)LINUX_SYSCALL(__NR_clock_gettime, clockid, tp);
+}
+
+int __linux_vdso_gettimeofday(void* tv, void* tz) {
+	struct elf_calls* ec = _elfcalls;
+	if (__builtin_expect(ec != NULL && ec->linux_gettimeofday != NULL, 1))
+		return ec->linux_gettimeofday(tv, tz);
+	return (int)LINUX_SYSCALL(__NR_gettimeofday, tv, tz);
+}
+
+VISIBLE
+int __darling_fast_getpid(void) {
+	struct elf_calls* ec = _elfcalls;
+	if (__builtin_expect(ec != NULL && ec->linux_getpid != NULL, 1))
+		return ec->linux_getpid();
+	return (int)LINUX_SYSCALL0(__NR_getpid);
+}
+
+VISIBLE
+int __darling_fast_gettid(void) {
+	struct elf_calls* ec = _elfcalls;
+	if (__builtin_expect(ec != NULL && ec->linux_gettid != NULL, 1))
+		return ec->linux_gettid();
+	return (int)LINUX_SYSCALL(__NR_gettid);
+}
+
+void __darling_postfork_pid_tid(void) {
+	struct elf_calls* ec = _elfcalls;
+	if (__builtin_expect(ec != NULL && ec->linux_pid_tid_postfork != NULL, 1))
+		ec->linux_pid_tid_postfork();
+}

@@ -63,6 +63,31 @@ static __inline__ unsigned int
 _os_cpu_number(void)
 {
 #ifdef DARLING
+#if defined(__x86_64__)
+	static int __xsim_rdtscp_avail = -1;
+	int avail = __atomic_load_n(&__xsim_rdtscp_avail, __ATOMIC_RELAXED);
+	if (__builtin_expect(avail < 0, 0)) {
+		uint32_t max_ext = 0, ebx = 0, ecx = 0, edx = 0;
+		__asm__ volatile("cpuid"
+			: "=a"(max_ext), "=b"(ebx), "=c"(ecx), "=d"(edx)
+			: "a"(0x80000000u), "c"(0u));
+		if (max_ext >= 0x80000001u) {
+			uint32_t eax = 0;
+			__asm__ volatile("cpuid"
+				: "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+				: "a"(0x80000001u), "c"(0u));
+			avail = (edx & (1u << 27)) ? 1 : 0;
+		} else {
+			avail = 0;
+		}
+		__atomic_store_n(&__xsim_rdtscp_avail, avail, __ATOMIC_RELAXED);
+	}
+	if (__builtin_expect(avail == 1, 1)) {
+		unsigned int aux = 0;
+		__asm__ volatile("rdtscp" : "=c"(aux) :: "eax", "edx");
+		return aux & 0xfffu;
+	}
+#endif
 	extern int __linux_syscall(int nr, ...);
 
 	unsigned int cpu_num = 0;

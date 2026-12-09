@@ -12,6 +12,7 @@
 #include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
@@ -169,7 +170,7 @@ static long ofd_copy(void* local, long remote, unsigned long size, int to_caller
 {
 	struct ofd_iovec ours = { local, size };
 	struct ofd_iovec theirs = { (void*) remote, size };
-	long pid = LINUX_SYSCALL0(__NR_getpid);
+	long pid = __darling_fast_getpid();
 	long ret = LINUX_SYSCALL(to_caller ? __NR_process_vm_writev : __NR_process_vm_readv,
 			pid, &ours, 1, &theirs, 1, 0);
 
@@ -196,7 +197,7 @@ static long ofd_timed_lock(int fd, struct linux_flock* lock, long sec, long nsec
 	if (sec == 0 && nsec == 0)
 		return LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_OFD_SETLKW, lock);
 
-	ret = LINUX_SYSCALL(__NR_clock_gettime, LINUX_CLOCK_MONOTONIC, &now);
+	ret = __linux_vdso_clock_gettime(LINUX_CLOCK_MONOTONIC, &now);
 	if (ret < 0)
 		return ret;
 	if (sec > __LONG_MAX__ - now.tv_sec - 1)
@@ -216,7 +217,7 @@ static long ofd_timed_lock(int fd, struct linux_flock* lock, long sec, long nsec
 		if (ret != -LINUX_EAGAIN && ret != -LINUX_EACCES)
 			return ret;
 
-		ret = LINUX_SYSCALL(__NR_clock_gettime, LINUX_CLOCK_MONOTONIC, &now);
+		ret = __linux_vdso_clock_gettime(LINUX_CLOCK_MONOTONIC, &now);
 		if (ret < 0)
 			return ret;
 		if (now.tv_sec > deadline.tv_sec

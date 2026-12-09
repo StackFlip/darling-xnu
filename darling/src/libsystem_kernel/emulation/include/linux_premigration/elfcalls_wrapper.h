@@ -37,6 +37,12 @@ int __dserver_get_process_lifetime_pipe(void);
 int __dserver_process_lifetime_pipe_refresh(void);
 void __dserver_close_process_lifetime_pipe(int fd);
 
+int __linux_vdso_clock_gettime(int clockid, void* tp);
+int __linux_vdso_gettimeofday(void* tv, void* tz);
+int __darling_fast_getpid(void);
+int __darling_fast_gettid(void);
+void __darling_postfork_pid_tid(void);
+
 CPP_EXTERN_END
 
 #endif // _ELFCALLS_WRAPPER_H

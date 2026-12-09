@@ -145,3 +145,5 @@ set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias
 set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,___dserver_rpc_hooks_printf,_xsim_raw___dserver_rpc_hooks_printf")
 set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,___dserver_socket_address,_xsim_raw___dserver_socket_address")
 set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,_mach_driver_get_fd,_xsim_raw_mach_driver_get_fd")
+set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,___darling_fast_getpid,_xsim_raw___darling_fast_getpid")
+set_property(TARGET system_kernel APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-alias,___darling_fast_gettid,_xsim_raw___darling_fast_gettid")

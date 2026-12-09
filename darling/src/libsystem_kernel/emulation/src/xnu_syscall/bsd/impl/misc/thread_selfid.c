@@ -3,13 +3,14 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 
 VISIBLE // made visible for xtrace
 long sys_thread_selfid(void)
 {
 	int ret;
 
-	ret = LINUX_SYSCALL(__NR_gettid);
+	ret = __darling_fast_gettid();
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 

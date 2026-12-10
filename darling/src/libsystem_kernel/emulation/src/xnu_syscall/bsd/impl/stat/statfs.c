@@ -100,6 +100,9 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
 	}
 
 	close_internal(fd);
+	if ((unsigned long long)(unsigned long) lbuf.f_type == 0x65735546ULL &&
+		strncmp(buf->f_fstypename, "fuse.apfs-fuse", 15) == 0)
+		buf->f_flags |= 0x00001000U;
 	if (buf->f_mntonname[0] != '\0')
 	{
 		struct vchroot_unexpand_args uargs;

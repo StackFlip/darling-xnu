@@ -59,6 +59,19 @@ mach_msg_return_t mach_msg_trap_impl(
 			msg, 0);
 }
 
+extern int xsim_dserver_rpc_mach_msg_overwrite_inline(
+				void* msg,
+				int32_t option,
+				uint32_t send_size,
+				uint32_t rcv_size,
+				uint32_t rcv_name,
+				uint32_t timeout,
+				uint32_t priority,
+				void* rcv_msg,
+				uint16_t send_inline_len,
+				uint16_t recv_inline_cap,
+				int* handled_out);
+
 mach_msg_return_t mach_msg_overwrite_trap_impl(
 				mach_msg_header_t *msg,
 				mach_msg_option_t option,
@@ -73,7 +86,31 @@ mach_msg_return_t mach_msg_overwrite_trap_impl(
 	int code;
 
 retry:
+	{
+		uint16_t send_inline_len = 0;
+		uint16_t recv_inline_cap = 0;
+		void* effective_rcv = (rcv_msg != NULL) ? (void*)rcv_msg : (void*)msg;
+		if ((option & MACH_SEND_MSG) != 0 && msg != NULL &&
+		    send_size >= sizeof(mach_msg_header_t) && send_size <= 2048U &&
+		    (((uintptr_t)msg & 3U) == 0U)) {
+			send_inline_len = (uint16_t)send_size;
+		}
+		if ((option & MACH_RCV_MSG) != 0 && (option & 0x00002000U) == 0 /* MACH_RCV_STACK */ &&
+		    effective_rcv != NULL && rcv_size > 0 && rcv_size <= 2048U) {
+			recv_inline_cap = (uint16_t)rcv_size;
+		}
+		if (send_inline_len > 0 || recv_inline_cap > 0) {
+			int handled = 0;
+			code = xsim_dserver_rpc_mach_msg_overwrite_inline(
+				msg, option, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg,
+				send_inline_len, recv_inline_cap, &handled);
+			if (handled) {
+				goto check_code;
+			}
+		}
+	}
 	code = dserver_rpc_mach_msg_overwrite(msg, option, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg);
+check_code:
 
 	if (code < 0) {
 		if (code == -LINUX_EINTR) {

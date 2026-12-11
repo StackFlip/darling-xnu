@@ -15,6 +15,8 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
 #include <darling/emulation/common/simple.h>
+#include <darling/emulation/xnu_syscall/machdep/impl/tls.h>
+#include <darling/emulation/linux_premigration/signal/tsd_trap.h>
 
 #include <darlingserver/rpc.h>
 
@@ -301,8 +303,91 @@ static void state_from_kernel(struct linux_ucontext* ctxt, const void* tstate, c
 #endif
 }
 
+#if defined(__aarch64__) || defined(__arm64__)
+// Emulates trapped ARM64 EL0 register reads before RPC and Mach exception delivery:
+// - Darling-private TSD read trap (see tsd_trap.h) that dyld leaves in place of
+//   a Darwin TPIDRRO_EL0 read; Linux owns TPIDR_EL0.
+// - Darwin `mrs Xt, CNTPCT_EL0` where the host kernel traps it (seen on Asahi
+//   aarch64, where CNTVCT_EL0 and CNTFRQ_EL0 are readable).
+static bool emulate_arm64_sigill(const struct linux_siginfo* info, struct linux_ucontext* ctxt)
+{
+	struct linux_gregset* regs = &ctxt->uc_mcontext.gregs;
+	if (!ctxt || !info || info->si_code != 1 /* ILL_ILLOPC */ ||
+	    (uintptr_t)info->si_addr != (uintptr_t)regs->pc)
+		return false;
+
+	uint32_t insn = *(const uint32_t*)regs->pc;
+	uint32_t destination;
+	uint64_t value;
+
+	if (darling_tsd_trap_decode(insn, &destination)) {
+		value = (uintptr_t)sys_thread_get_tsd_base();
+	} else if ((insn & 0xFFFFFFE0u) == 0xD53BE020u) {
+		__asm__ volatile("mrs %0, cntvct_el0" : "=r"(value));
+		destination = insn & 0x1Fu;
+	} else {
+		return false;
+	}
+
+	if (destination != 31)
+		regs->regs[destination] = value;
+	regs->pc += sizeof(uint32_t);
+	return true;
+}
+
+// Emulates unmodified Darwin ARM64 binaries (e.g. dyld_sim) whose `mrs xN,
+// TPIDRRO_EL0; and xN, xN, #~7; ldr wM, [xN, #imm]` faults near address 0 on
+// Linux/aarch64 because Linux clears EL0 TPIDRRO_EL0.
+static bool emulate_arm64_sigsegv_tpidrro(const struct linux_siginfo* info, struct linux_ucontext* ctxt)
+{
+	if (!ctxt || !info || info->si_code != 1 /* SEGV_MAPERR */)
+		return false;
+
+	uint64_t fault_addr = (uint64_t)(uintptr_t)info->si_addr;
+	if (fault_addr >= 4096ULL)
+		return false;
+
+	struct linux_gregset* regs = &ctxt->uc_mcontext.gregs;
+	uintptr_t pc = (uintptr_t)regs->pc;
+	if ((pc & 3u) != 0 || pc < 4096ULL)
+		return false;
+
+	// Stay on the same 4K minimum code page so reading backward never crosses an unmapped guard page.
+	uintptr_t page_start = pc & ~(uintptr_t)0xFFFULL;
+	uintptr_t avail = ((pc - page_start) / sizeof(uint32_t)) + 1;
+	uint32_t count = (uint32_t)(avail > 9 ? 9 : avail);
+	const uint32_t* window = (const uint32_t*)(pc - (count - 1) * sizeof(uint32_t));
+
+	uint32_t rt = 0, rn = 0;
+	uint64_t offset = 0;
+	bool is_64 = false;
+	if (!darling_tpidrro_sigsegv_decode(window, count, regs->regs, fault_addr, &rt, &rn, &offset, &is_64))
+		return false;
+
+	uintptr_t tsd_base = (uintptr_t)sys_thread_get_tsd_base();
+	if (tsd_base < 4096ULL)
+		return false;
+
+	uint64_t val = is_64
+		? *(const uint64_t*)(tsd_base + offset)
+		: (uint64_t)*(const uint32_t*)(tsd_base + offset);
+	if (rn != rt && rn < 31)
+		regs->regs[rn] = tsd_base;
+	if (rt != 31)
+		regs->regs[rt] = val;
+	regs->pc += sizeof(uint32_t);
+	return true;
+}
+#endif
+
 void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
 {
+#if defined(__aarch64__) || defined(__arm64__)
+	if (linux_signum == LINUX_SIGILL && emulate_arm64_sigill(info, ctxt))
+		return;
+	if (linux_signum == LINUX_SIGSEGV && emulate_arm64_sigsegv_tpidrro(info, ctxt))
+		return;
+#endif
 	int status = dserver_rpc_interrupt_enter();
 
 	if (status != 0) {

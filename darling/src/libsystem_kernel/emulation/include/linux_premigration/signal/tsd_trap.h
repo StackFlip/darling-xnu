@@ -50,7 +50,7 @@ static inline bool darling_tsd_trap_decode(uint32_t insn, uint32_t* reg)
 // Decodes unmodified Darwin ARM64 TSD access sequences that fault with
 // SIGSEGV near NULL on Linux/aarch64 because hardware TPIDRRO_EL0 reads as 0:
 //   mrs xN, TPIDRRO_EL0
-//   [optional: and xN, xN, #0xfffffffffff8 / mov xM, xN]
+//   [optional: and xN, xN, #~7 (0x927DF000) / #0xfffffffffff8 (0x927DB000) / mov xM, xN]
 //   ldr{,u} {w,x}M, [xN, #imm]
 // Inspects up to `count` instructions ending at the faulting PC instruction,
 // verifying `cur_reg` traces directly back to `mrs xK, TPIDRRO_EL0` without
@@ -105,7 +105,8 @@ static inline bool darling_tpidrro_sigsegv_decode(
 			*out_is_64bit = is_64;
 			return true;
 		}
-		if ((prev & 0xFFFFFC00u) == 0x927DB000u && (prev & 0x1Fu) == cur_reg) {
+		if (((prev & 0xFFFFFC00u) == 0x927DB000u || (prev & 0xFFFFFC00u) == 0x927DF000u) &&
+		    (prev & 0x1Fu) == cur_reg) {
 			cur_reg = (prev >> 5) & 0x1Fu;
 			if (cur_reg >= 31)
 				return false;

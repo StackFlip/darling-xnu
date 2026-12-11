@@ -406,7 +406,6 @@ set(xsim_folded_sources
 	xsim/proc_info.c
 	xsim/proc_info_platform_trace.c
 	xsim/proc_terminate.c
-	xsim/pthread_compat.c
 	xsim/remap_mmap.c
 	xsim/sandbox.c
 	xsim/spawnattr.c

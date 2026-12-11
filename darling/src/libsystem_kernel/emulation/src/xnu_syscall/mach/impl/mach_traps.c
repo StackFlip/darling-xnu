@@ -5,10 +5,13 @@
 #include <sys/mman.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/_types/_iovec_t.h>
 #include <mach/mach_init.h>
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_traps.h>
+#include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/linux_premigration/ext/mremap.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/duct_errno.h>
@@ -90,14 +93,68 @@ retry:
 		uint16_t send_inline_len = 0;
 		uint16_t recv_inline_cap = 0;
 		void* effective_rcv = (rcv_msg != NULL) ? (void*)rcv_msg : (void*)msg;
+#ifdef __NR_process_vm_writev
+		if (msg != NULL &&
+		    (option & (MACH_SEND_MSG | MACH_RCV_MSG)) == (MACH_SEND_MSG | MACH_RCV_MSG) &&
+		    (option & ~(MACH_SEND_MSG | MACH_RCV_MSG | MACH_RCV_TRAILER_MASK)) == 0 &&
+		    send_size == 56U && rcv_size >= 36U && rcv_name != 0 && effective_rcv != NULL &&
+		    (msg->msgh_bits & MACH_MSGH_BITS_COMPLEX) == 0 &&
+		    (MACH_MSGH_BITS_REMOTE(msg->msgh_bits) == MACH_MSG_TYPE_COPY_SEND ||
+		     MACH_MSGH_BITS_REMOTE(msg->msgh_bits) == MACH_MSG_TYPE_MAKE_SEND) &&
+		    MACH_MSGH_BITS_LOCAL(msg->msgh_bits) == MACH_MSG_TYPE_MAKE_SEND_ONCE &&
+		    msg->msgh_id == 4807 &&
+		    msg->msgh_remote_port == mach_task_self_ &&
+		    msg->msgh_local_port == rcv_name) {
+			const unsigned char* req_bytes = (const unsigned char*)msg;
+			uint64_t src_addr = 0, copy_size = 0, dst_addr = 0;
+			__builtin_memcpy(&src_addr, req_bytes + 32, sizeof(src_addr));
+			__builtin_memcpy(&copy_size, req_bytes + 40, sizeof(copy_size));
+			__builtin_memcpy(&dst_addr, req_bytes + 48, sizeof(dst_addr));
+			if (copy_size > 0 && copy_size <= (16ULL << 20) &&
+			    src_addr <= (~0ULL) - copy_size &&
+			    dst_addr <= (~0ULL) - copy_size &&
+			    (src_addr + copy_size <= dst_addr || dst_addr + copy_size <= src_addr)) {
+				mach_port_name_t reply_port = msg->msgh_local_port;
+				struct iovec local_iov = { (void*)(uintptr_t)src_addr, (size_t)copy_size };
+				struct iovec remote_iov = { (void*)(uintptr_t)dst_addr, (size_t)copy_size };
+				long n = LINUX_SYSCALL6(
+					__NR_process_vm_writev,
+					(long)__darling_fast_getpid(),
+					(long)&local_iov,
+					1L,
+					(long)&remote_iov,
+					1L,
+					0L);
+				if (n == (long)copy_size) {
+					unsigned char* rcv_bytes = (unsigned char*)effective_rcv;
+					mach_msg_header_t reply_hdr;
+					static const unsigned char kNdrReply[8] = {0, 0, 0, 0, 1, 0, 0, 0};
+					int32_t ret_code = 0;
+					reply_hdr.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
+					reply_hdr.msgh_size = 36U;
+					reply_hdr.msgh_remote_port = 0;
+					reply_hdr.msgh_local_port = reply_port;
+					reply_hdr.msgh_reserved = 0;
+					reply_hdr.msgh_id = 4907;
+					__builtin_memcpy(rcv_bytes, &reply_hdr, sizeof(reply_hdr));
+					__builtin_memcpy(rcv_bytes + 24, kNdrReply, sizeof(kNdrReply));
+					__builtin_memcpy(rcv_bytes + 32, &ret_code, sizeof(ret_code));
+					if (rcv_size >= 44U) {
+						__builtin_memset(rcv_bytes + 36, 0, 8U);
+					}
+					return MACH_MSG_SUCCESS;
+				}
+			}
+		}
+#endif
 		if ((option & MACH_SEND_MSG) != 0 && msg != NULL &&
 		    send_size >= sizeof(mach_msg_header_t) && send_size <= 2048U &&
 		    (((uintptr_t)msg & 3U) == 0U)) {
 			send_inline_len = (uint16_t)send_size;
 		}
 		if ((option & MACH_RCV_MSG) != 0 && (option & 0x00002000U) == 0 /* MACH_RCV_STACK */ &&
-		    effective_rcv != NULL && rcv_size > 0 && rcv_size <= 2048U) {
-			recv_inline_cap = (uint16_t)rcv_size;
+		    effective_rcv != NULL && rcv_size > 0) {
+			recv_inline_cap = (rcv_size > 2048U) ? 2048U : (uint16_t)rcv_size;
 		}
 		if (send_inline_len > 0 || recv_inline_cap > 0) {
 			int handled = 0;

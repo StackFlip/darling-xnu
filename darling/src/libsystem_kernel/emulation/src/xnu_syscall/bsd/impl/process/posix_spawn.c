@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_posix_spawn sys_posix_spawn
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/process/posix_spawn.h>
 
 #include <stddef.h>
@@ -25,6 +28,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/setuid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/setgid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/setpgid.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaction.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigprocmask.h>
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/common/simple.h>
@@ -40,15 +44,22 @@
 #define _POSIX_SPAWN_DISABLE_ASLR 0x0100
 #endif
 
+#ifndef POSIX_SPAWN_SETSIGDEF
+#define POSIX_SPAWN_SETSIGDEF 0x0004
+#endif
+
 #define LINUX_ADDR_NO_RANDOMIZE 0x40000
 
 extern _libkernel_functions_t _libkernel_functions;
 
-long __attribute__((visibility("default"))) sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
-		char** argvp, char** envp)
+#ifndef VARIANT_DYLD
+long __attribute__((visibility("default"))) xsim_watchports_raw_spawn(int* pid, const char* path,
+		const struct _posix_spawn_args_desc* desc, char** argvp, char** envp, uint64_t watch_token)
 {
 	int ret, my_pid;
 	int pipe[2] = { -1, -1 };
+	int gate[2] = { -1, -1 };
+	uint64_t ignored = 0;
 
 	if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
 		goto no_fork;
@@ -56,6 +67,19 @@ long __attribute__((visibility("default"))) sys_posix_spawn(int* pid, const char
 	ret = LINUX_SYSCALL(__NR_pipe2, pipe, LINUX_O_CLOEXEC);
 	if (ret < 0)
 		return ret;
+
+	if (watch_token != 0)
+	{
+		/* SOCK_SEQPACKET gives an atomic admission result; MSG_NOSIGNAL keeps
+		 * a dead child from delivering SIGPIPE to the spawning parent. */
+		ret = LINUX_SYSCALL(__NR_socketpair, 1, 5 | 02000000, 0, gate);
+		if (ret < 0)
+		{
+			close_internal(pipe[0]);
+			close_internal(pipe[1]);
+			return errno_linux_to_bsd(ret);
+		}
+	}
 
 	// we don't want to call user atfork callbacks, but we *do* want to call most
 	// libsystem atfork callbacks to set up the environment for some of the calls we need
@@ -70,6 +94,47 @@ long __attribute__((visibility("default"))) sys_posix_spawn(int* pid, const char
 		close_internal(pipe[0]);
 
 		_libkernel_functions->posix_spawn_child();
+		if (watch_token != 0)
+		{
+			close_internal(gate[1]);
+			int admitted;
+			do {
+				admitted = sys_read(gate[0], &ret, sizeof(ret));
+			} while (admitted == -4);
+			close_internal(gate[0]);
+			if (admitted != (int)sizeof(ret))
+			{
+				ret = -5;
+				goto fail;
+			}
+			if (ret)
+				goto fail;
+			ret = dserver_rpc_watchports(3, watch_token, NULL, 0, 0, &ignored);
+			if (ret)
+				goto fail;
+		}
+#else
+long __attribute__((visibility("default"))) xsim_original_sys_posix_spawn(int* pid, const char* path,
+		const struct _posix_spawn_args_desc* desc, char** argvp, char** envp)
+{
+	int ret, my_pid;
+	int pipe[2] = { -1, -1 };
+
+	if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
+		goto no_fork;
+
+	ret = LINUX_SYSCALL(__NR_pipe2, pipe, LINUX_O_CLOEXEC);
+	if (ret < 0)
+		return ret;
+
+	_libkernel_functions->posix_spawn_prepare();
+
+	if ((my_pid = sys_fork()) == 0)
+	{
+		close_internal(pipe[0]);
+
+		_libkernel_functions->posix_spawn_child();
+#endif
 
 no_fork:
 		if (desc && desc->attrp)
@@ -84,6 +149,22 @@ no_fork:
 				ret = sys_setpgid(0, desc->attrp->psa_pgroup);
 				if (ret != 0)
 					goto fail;
+			}
+			if (desc->attrp->psa_flags & POSIX_SPAWN_SETSIGDEF)
+			{
+				struct bsd___sigaction action = { 0 };
+				for (int signo = 1; signo < 32; ++signo)
+				{
+					/* Darwin SIGKILL (9) and SIGSTOP (17) cannot have dispositions changed. */
+					if (signo == 9 || signo == 17)
+						continue;
+					if (desc->attrp->psa_sigdefault & (1u << (signo - 1)))
+					{
+						ret = sys_sigaction(signo, &action, NULL);
+						if (ret)
+							goto fail;
+					}
+				}
 			}
 			if (desc->attrp->psa_flags & POSIX_SPAWN_SETSIGMASK)
 			{
@@ -296,8 +377,9 @@ no_fork:
 					} break;
 
 					default:
-						//__simple_kprintf("unknown PSFA type %d\n", act->psfaa_type);
-						;
+						/* Unknown file-action kinds have no backend. */
+						ret = -45;
+						goto fail;
 				}
 			}
 
@@ -340,7 +422,10 @@ fail:
 		}
 		else
 		{
-			sys_write(pipe[1], &ret, sizeof(ret));
+			int written;
+			do {
+				written = sys_write(pipe[1], &ret, sizeof(ret));
+			} while (written == -4);
 			sys_exit(127);
 			__builtin_unreachable();
 		}
@@ -348,27 +433,80 @@ fail:
 	else
 	{
 		// parent
-		int err;
-
 		// close the writing side
 		close_internal(pipe[1]);
 
 		_libkernel_functions->posix_spawn_parent();
 
-		if (my_pid < 0)
+#ifndef VARIANT_DYLD
+		if (watch_token != 0)
 		{
-			ret = my_pid;
-			goto out;
+			close_internal(gate[0]);
+			if (my_pid < 0)
+			{
+				close_internal(gate[1]);
+				close_internal(pipe[0]);
+				ret = my_pid;
+				goto out;
+			}
+
+			int bound = dserver_rpc_watchports(2, watch_token, NULL, 0, my_pid, &ignored);
+			int sent;
+			do {
+				sent = LINUX_SYSCALL(__NR_sendto, gate[1], &bound, sizeof(bound), 0x4000, NULL, 0);
+			} while (sent == -4);
+			close_internal(gate[1]);
+
+			if (pid != NULL)
+				*pid = my_pid;
+
+			int received;
+			do {
+				received = sys_read(pipe[0], &ret, sizeof(ret));
+			} while (received == -4);
+			if (received == 0)
+				ret = 0; /* Only clean CLOEXEC EOF denotes success. */
+			else if (received != (int)sizeof(ret))
+				ret = received < 0 ? received : -5;
+			close_internal(pipe[0]);
+			if (bound)
+				ret = bound;
+			else if (sent != (int)sizeof(bound))
+				ret = -5;
 		}
+		else
+#endif
+		{
+			if (my_pid < 0)
+			{
+				close_internal(pipe[0]);
+				ret = my_pid;
+				goto out;
+			}
 
-		if (pid != NULL)
-			*pid = my_pid;
+			if (pid != NULL)
+				*pid = my_pid;
 
-		if (sys_read(pipe[0], &ret, sizeof(ret)) != sizeof(ret))
-			ret = 0;
-		close_internal(pipe[0]);
+			int received;
+			do {
+				received = sys_read(pipe[0], &ret, sizeof(ret));
+			} while (received == -4);
+			if (received == 0)
+				ret = 0;
+			else if (received != (int)sizeof(ret))
+				ret = received < 0 ? received : -5;
+			close_internal(pipe[0]);
+		}
 	}
 
 out:
 	return ret;
 }
+
+#ifndef VARIANT_DYLD
+long __attribute__((visibility("default"))) xsim_original_sys_posix_spawn(int* pid, const char* path,
+		const struct _posix_spawn_args_desc* desc, char** argvp, char** envp)
+{
+	return xsim_watchports_raw_spawn(pid, path, desc, argvp, envp, 0);
+}
+#endif

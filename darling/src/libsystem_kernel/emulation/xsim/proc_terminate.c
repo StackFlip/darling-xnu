@@ -1,7 +1,6 @@
 /* Registry-backed identity queries and proc_info(7). Other behavior remains
  * in the checked original raw implementation, including timed OFD changes. */
 #include <stdint.h>
-extern long __linux_syscall(long,long,long,long,long,long,long);
 extern int getpid(void);
 extern uint32_t mach_task_self_,mig_get_reply_port(void);
 extern void mig_put_reply_port(uint32_t),mig_dealloc_reply_port(uint32_t);

@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_accept sys_accept
+#define xsim_original_sys_accept_nocancel sys_accept_nocancel
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/network/accept.h>
 
 #include <sys/fcntl.h>
@@ -13,13 +17,17 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 
-long sys_accept(int fd, void* from, int* socklen)
+#ifndef VARIANT_DYLD
+long xsim_original_sys_accept_nocancel(int fd, void* from, int* socklen);
+#endif
+
+long __attribute__((visibility("default"))) xsim_original_sys_accept(int fd, void* from, int* socklen)
 {
 	CANCELATION_POINT();
-	return sys_accept_nocancel(fd, from, socklen);
+	return xsim_original_sys_accept_nocancel(fd, from, socklen);
 }
 
-long __attribute__((visibility("default"))) sys_accept_nocancel(int fd, void* from, int* socklen)
+long __attribute__((visibility("default"))) xsim_original_sys_accept_nocancel(int fd, void* from, int* socklen)
 {
 	int ret;
 	struct sockaddr_fixup* fixed;

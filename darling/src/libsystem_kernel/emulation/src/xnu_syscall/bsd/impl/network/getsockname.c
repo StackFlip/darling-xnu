@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_getsockname sys_getsockname
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/network/getsockname.h>
 
 #include <sys/socket.h>
@@ -12,7 +15,7 @@ extern __SIZE_TYPE__ strlen(const char* src);
 extern char* strcpy(char* dest, const char* src);
 extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 
-long __attribute__((visibility("default"))) sys_getsockname(int fd, void* asa, int* socklen)
+long __attribute__((visibility("default"))) xsim_original_sys_getsockname(int fd, void* asa, int* socklen)
 {
 	int ret;
 	struct sockaddr_fixup* fixed;

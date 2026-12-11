@@ -82,7 +82,16 @@ create_symlink(
 )
 
 remove_definitions(-DLIBSYSCALL_INTERFACE=1)
-set(MIG_MULTIARCH i386 x86_64)
+set(MIG_MULTIARCH "")
+if (APPLE_ARCH_32BIT)
+	list(APPEND MIG_MULTIARCH "${APPLE_ARCH_32BIT}")
+endif()
+if (APPLE_ARCH_64BIT)
+	list(APPEND MIG_MULTIARCH "${APPLE_ARCH_64BIT}")
+endif()
+if (NOT MIG_MULTIARCH)
+	set(MIG_MULTIARCH i386 x86_64)
+endif()
 set(MIG_USER_HEADER_SUFFIX "_unused_user.h")
 set(MIG_USER_SOURCE_SUFFIX)
 set(MIG_SERVER_HEADER_SUFFIX)
@@ -92,8 +101,12 @@ set(MIG_NO_XTRACE)
 foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS)
 	mig("${MIG_FILENAME}.defs")
 
-	list(APPEND syscall_mig_sources_32 "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-i386-User.c")
-	list(APPEND syscall_mig_sources_64 "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-x86_64-User.c")
+	if (APPLE_ARCH_32BIT)
+		list(APPEND syscall_mig_sources_32 "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-${APPLE_ARCH_32BIT}-User.c")
+	endif()
+	if (APPLE_ARCH_64BIT)
+		list(APPEND syscall_mig_sources_64 "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-${APPLE_ARCH_64BIT}-User.c")
+	endif()
 
 	get_filename_component(MIG_HEADER_DIR ${MIG_FILENAME} DIRECTORY)
 
@@ -105,8 +118,12 @@ foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS)
 endforeach()
 
 # mach/exc also needs the server component
-list(APPEND syscall_mig_sources_32 "${CMAKE_CURRENT_BINARY_DIR}/mach/exc-i386-Server.c")
-list(APPEND syscall_mig_sources_64 "${CMAKE_CURRENT_BINARY_DIR}/mach/exc-x86_64-Server.c")
+if (APPLE_ARCH_32BIT)
+	list(APPEND syscall_mig_sources_32 "${CMAKE_CURRENT_BINARY_DIR}/mach/exc-${APPLE_ARCH_32BIT}-Server.c")
+endif()
+if (APPLE_ARCH_64BIT)
+	list(APPEND syscall_mig_sources_64 "${CMAKE_CURRENT_BINARY_DIR}/mach/exc-${APPLE_ARCH_64BIT}-Server.c")
+endif()
 
 unset(MIG_MULTIARCH)
 set(MIG_USER_HEADER_SUFFIX "_internal.h")
@@ -757,17 +774,21 @@ add_compile_options(
 	-momit-leaf-frame-pointer
 )
 
-add_darling_object_library(libsyscall_32 32BIT_ONLY ${syscall_mig_sources_32})
-add_dependencies(libsyscall_32
-	libsyscall_generate_mig_headers
-	libsyscall_generate_mig_internal_headers
-)
+if (BUILD_TARGET_32BIT)
+	add_darling_object_library(libsyscall_32 32BIT_ONLY ${syscall_mig_sources_32})
+	add_dependencies(libsyscall_32
+		libsyscall_generate_mig_headers
+		libsyscall_generate_mig_internal_headers
+	)
+endif()
 
-add_darling_object_library(libsyscall_64 64BIT_ONLY ${syscall_mig_sources_64})
-add_dependencies(libsyscall_64
-	libsyscall_generate_mig_headers
-	libsyscall_generate_mig_internal_headers
-)
+if (BUILD_TARGET_64BIT)
+	add_darling_object_library(libsyscall_64 64BIT_ONLY ${syscall_mig_sources_64})
+	add_dependencies(libsyscall_64
+		libsyscall_generate_mig_headers
+		libsyscall_generate_mig_internal_headers
+	)
+endif()
 
 add_darling_object_library(libsyscall ${syscall_sources})
 add_dependencies(libsyscall
@@ -796,4 +817,9 @@ make_fat(libsyscall_dynamic)
 
 
 
-set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/mach/vm_map-x86_64-User.c PROPERTIES COMPILE_DEFINITIONS "mach_make_memory_entry_64=xsim_original_mach_make_memory_entry_64")
+if (APPLE_ARCH_64BIT)
+	set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/mach/vm_map-${APPLE_ARCH_64BIT}-User.c PROPERTIES COMPILE_DEFINITIONS "mach_make_memory_entry_64=xsim_original_mach_make_memory_entry_64")
+endif()
+if (APPLE_ARCH_32BIT)
+	set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/mach/vm_map-${APPLE_ARCH_32BIT}-User.c PROPERTIES COMPILE_DEFINITIONS "mach_make_memory_entry_64=xsim_original_mach_make_memory_entry_64")
+endif()

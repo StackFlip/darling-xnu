@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_sysctl sys_sysctl
+#define xsim_original_sys_sysctlbyname sys_sysctlbyname
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/sysctl.h>
 
 #include <sys/errno.h>
@@ -52,7 +56,7 @@ void copyout_string(const char* str, char* out, unsigned long* out_len)
 		*out_len = len;
 }
 
-long __attribute__((visibility("default"))) sys_sysctl(int* name, unsigned int nlen, void* old,
+long __attribute__((visibility("default"))) xsim_original_sys_sysctl(int* name, unsigned int nlen, void* old,
 		unsigned long* oldlen, void* _new, unsigned long newlen)
 {
 	int i;
@@ -97,7 +101,7 @@ long __attribute__((visibility("default"))) sys_sysctl(int* name, unsigned int n
 }
 
 
-long __attribute__((visibility("default"))) sys_sysctlbyname(const char* name, unsigned long namelen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen)
+long __attribute__((visibility("default"))) xsim_original_sys_sysctlbyname(const char* name, unsigned long namelen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen)
 {
 	const struct known_sysctl* current = &sysctls_root;
 	char* saveptr;

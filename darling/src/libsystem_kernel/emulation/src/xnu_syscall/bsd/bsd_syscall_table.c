@@ -36,6 +36,7 @@ extern void xsim_sys_gettid(void);
 extern void xsim_sys_iopolicysys(void);
 extern void xsim_sys_proc_info(void);
 extern void xsim_sys_bsdthread_create(void);
+extern void xsim_sys_kevent_qos(void);
 extern void xsim_sys_kevent_id(void);
 extern void xsim_sys_sandbox_ms(void);
 extern void xsim_sys_recvmsg_nocancel(void);
@@ -857,7 +858,11 @@ void* __bsd_syscall_table[600] = {
 	[368] = sys_workq_kernreturn,
 	[369] = sys_kevent64,
 	[372] = sys_thread_selfid,
+#ifndef VARIANT_DYLD
+	[374] = xsim_sys_kevent_qos,
+#else
 	[374] = sys_kevent_qos,
+#endif
 	[394] = sys_pselect,
 	[395] = sys_pselect_nocancel,
 	[396] = sys_read_nocancel,

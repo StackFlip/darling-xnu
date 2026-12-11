@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_bind sys_bind
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/network/bind.h>
 
 #include <sys/errno.h>
@@ -17,7 +20,7 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
 
-long __attribute__((visibility("default"))) sys_bind(int fd, const void* name, int socklen)
+long __attribute__((visibility("default"))) xsim_original_sys_bind(int fd, const void* name, int socklen)
 {
 	int ret;
 	struct sockaddr_fixup* fixed;

@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_sendto sys_sendto
+#define xsim_original_sys_sendto_nocancel sys_sendto_nocancel
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/network/sendto.h>
 
 #include <sys/errno.h>
@@ -13,14 +17,18 @@
 
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
 
-long sys_sendto(int fd, const void* buffer, unsigned long length,
+#ifndef VARIANT_DYLD
+long xsim_original_sys_sendto_nocancel(int fd, const void* buffer, unsigned long length, int flags, const void* sockaddr, int socklen);
+#endif
+
+long __attribute__((visibility("default"))) xsim_original_sys_sendto(int fd, const void* buffer, unsigned long length,
 		int flags, const void* sockaddr, int socklen)
 {
 	CANCELATION_POINT();
-	return sys_sendto_nocancel(fd, buffer, length, flags, sockaddr, socklen);
+	return xsim_original_sys_sendto_nocancel(fd, buffer, length, flags, sockaddr, socklen);
 }
 
-long __attribute__((visibility("default"))) sys_sendto_nocancel(int fd, const void* buffer, unsigned long length,
+long __attribute__((visibility("default"))) xsim_original_sys_sendto_nocancel(int fd, const void* buffer, unsigned long length,
 		int flags, const void* sockaddr, int socklen)
 {
 	int ret, linux_flags;

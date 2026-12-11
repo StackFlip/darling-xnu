@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_bsdthread_create sys_bsdthread_create
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_create.h>
 
 #include <stddef.h>
@@ -50,7 +53,7 @@ static const struct darling_thread_create_callbacks callbacks = {
 	.rpc_unguard = rpc_unguard,
 };
 
-long __attribute__((visibility("default"))) sys_bsdthread_create(void* thread_start, void* arg,
+long __attribute__((visibility("default"))) xsim_original_sys_bsdthread_create(void* thread_start, void* arg,
 		void* stack, void* pthread, uint32_t flags)
 {
 #ifndef VARIANT_DYLD // dyld doesn't create threads

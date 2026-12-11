@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_recvfrom sys_recvfrom
+#define xsim_original_sys_recvfrom_nocancel sys_recvfrom_nocancel
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/network/recvfrom.h>
 
 #include <stddef.h>
@@ -12,14 +16,18 @@
 
 extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
 
-long sys_recvfrom(int fd, void* buf, unsigned long len,
+#ifndef VARIANT_DYLD
+long xsim_original_sys_recvfrom_nocancel(int fd, void* buf, unsigned long len, int flags, void* from, int* socklen);
+#endif
+
+long __attribute__((visibility("default"))) xsim_original_sys_recvfrom(int fd, void* buf, unsigned long len,
 		int flags, void* from, int* socklen)
 {
 	CANCELATION_POINT();
-	return sys_recvfrom_nocancel(fd, buf, len, flags, from, socklen);
+	return xsim_original_sys_recvfrom_nocancel(fd, buf, len, flags, from, socklen);
 }
 
-long __attribute__((visibility("default"))) sys_recvfrom_nocancel(int fd, void* buf, unsigned long len,
+long __attribute__((visibility("default"))) xsim_original_sys_recvfrom_nocancel(int fd, void* buf, unsigned long len,
 		int flags, void* from, int* socklen)
 {
 	int ret, linux_flags;

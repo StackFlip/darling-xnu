@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_sendmsg sys_sendmsg
+#define xsim_original_sys_sendmsg_nocancel sys_sendmsg_nocancel
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/network/sendmsg.h>
 
 #include <stddef.h>
@@ -13,13 +17,17 @@ extern void *malloc(__SIZE_TYPE__ size);
 extern void free(void* ptr);
 extern void* memcpy(void* dest, const void* src, __SIZE_TYPE__ len);
 
-long sys_sendmsg(int socket, const struct bsd_msghdr* msg, int flags)
+#ifndef VARIANT_DYLD
+long xsim_original_sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags);
+#endif
+
+long __attribute__((visibility("default"))) xsim_original_sys_sendmsg(int socket, const struct bsd_msghdr* msg, int flags)
 {
 	CANCELATION_POINT();
-	return sys_sendmsg_nocancel(socket, msg, flags);
+	return xsim_original_sys_sendmsg_nocancel(socket, msg, flags);
 }
 
-long __attribute__((visibility("default"))) sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
+long __attribute__((visibility("default"))) xsim_original_sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
 {
 	int ret, linux_flags;
 	struct linux_msghdr lmsg;

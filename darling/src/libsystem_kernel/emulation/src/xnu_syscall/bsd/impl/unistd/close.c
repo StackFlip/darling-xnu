@@ -1,5 +1,8 @@
 extern int kqueue_close(int);
 extern void kqueue_closed_fd(int);
+#ifndef VARIANT_DYLD
+extern void xsim_workqueue_closed_fd(int);
+#endif
 #ifdef VARIANT_DYLD
 #define xsim_original_kqueue_close kqueue_close
 #define xsim_original_kqueue_closed_fd kqueue_closed_fd
@@ -56,7 +59,11 @@ long xsim_close_fd_bypass_user_guard(int fd)
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 	else
+#ifndef VARIANT_DYLD
+		xsim_workqueue_closed_fd(fd);
+#else
 		kqueue_closed_fd(fd);
+#endif
 
 	return ret;
 }

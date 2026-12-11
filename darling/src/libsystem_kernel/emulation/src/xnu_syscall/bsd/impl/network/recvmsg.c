@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_recvmsg sys_recvmsg
+#define xsim_original_sys_recvmsg_nocancel sys_recvmsg_nocancel
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/network/recvmsg.h>
 
 #include <stddef.h>
@@ -17,13 +21,17 @@ extern void* memcpy(void* dest, const void* src, __SIZE_TYPE__ len);
 
 #define ALIGN(what, how) ( ((what) + (how) - 1) & ~((how) - 1) )
 
-long sys_recvmsg(int socket, struct bsd_msghdr* msg, int flags)
+#ifndef VARIANT_DYLD
+long xsim_original_sys_recvmsg_nocancel(int socket, struct bsd_msghdr* msg, int flags);
+#endif
+
+long __attribute__((visibility("default"))) xsim_original_sys_recvmsg(int socket, struct bsd_msghdr* msg, int flags)
 {
 	CANCELATION_POINT();
-	return sys_recvmsg_nocancel(socket, msg, flags);
+	return xsim_original_sys_recvmsg_nocancel(socket, msg, flags);
 }
 
-long __attribute__((visibility("default"))) sys_recvmsg_nocancel(int socket, struct bsd_msghdr* msg, int flags)
+long __attribute__((visibility("default"))) xsim_original_sys_recvmsg_nocancel(int socket, struct bsd_msghdr* msg, int flags)
 {
 	int ret, linux_flags;
 	struct linux_msghdr lmsg;

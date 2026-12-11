@@ -45,7 +45,7 @@ static long read_from_darling(void *context, void *buffer, int length, int64_t o
     return read_at((int)(intptr_t)context, buffer, length, offset);
 }
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm64__)
 static void close_unexpected_cmsg_fds(struct linux_msghdr *msg) {
     if (!msg->msg_control || msg->msg_controllen < sizeof(struct linux_cmsghdr)) {
         return;
@@ -84,7 +84,11 @@ static int try_dserver_addfilesigs(int fd, struct xsim_file_signature *sig, long
     req.number = XSIM_DSERVER_CALLNUM_ADDFILESIGS;
     req.pid = (int32_t)LINUX_SYSCALL0(__NR_getpid);
     req.tid = (int32_t)LINUX_SYSCALL0(__NR_gettid);
+#if defined(__aarch64__) || defined(__arm64__)
+    req.architecture = 4u;
+#else
     req.architecture = 2u;
+#endif
     req.cmd = 97u;
     req.fd_index = 0;
     req.file_start = sig->file_start;
@@ -168,7 +172,7 @@ static int try_dserver_addfilesigs(int fd, struct xsim_file_signature *sig, long
 #endif
 
 long xsim_fcntl(int fd, int cmd, long argument) {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm64__)
     if (cmd == 97) {
         long rpc_ret = 0;
         if (try_dserver_addfilesigs(fd, (struct xsim_file_signature *)argument, &rpc_ret)) {

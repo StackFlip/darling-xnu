@@ -1,0 +1,81 @@
+#include <stdint.h>
+
+extern int xsim_original_mach_vm_map(uint32_t, uint64_t *, uint64_t, uint64_t, int,
+                                      uint32_t, uint64_t, int, int, int, int);
+extern int xsim_original_mach_vm_protect(uint32_t, uint64_t, uint64_t, int, int);
+extern int xsim_original_mach_vm_deallocate(uint32_t, uint64_t, uint64_t);
+extern int xsim_original_mach_vm_purgable_control(uint32_t, uint64_t, int, int *);
+extern int xsim_original_mach_make_memory_entry_64(uint32_t, uint64_t *, uint64_t, int,
+                                                   uint32_t *, uint32_t);
+extern int xsim_original___ulock_wait(uint32_t, void *, uint64_t, uint32_t);
+extern int xsim_original___ulock_wake(uint32_t, void *, uint64_t);
+extern uint64_t xsim_original_mach_generate_activity_id(uint32_t, int, uint64_t *);
+extern int xsim_original_host_create_mach_voucher_trap(uint32_t, void *, int, uint32_t *);
+extern int xsim_original_getiopolicy_np(int, int);
+
+__attribute__((visibility("default")))
+int mach_vm_map(uint32_t target, uint64_t *address, uint64_t size, uint64_t mask,
+                int flags, uint32_t object, uint64_t offset, int copy,
+                int cur_prot, int max_prot, int inherit)
+{
+    return xsim_original_mach_vm_map(target, address, size, mask, flags, object,
+                                     offset, copy, cur_prot, max_prot, inherit);
+}
+
+__attribute__((visibility("default")))
+int mach_vm_protect(uint32_t target, uint64_t address, uint64_t size, int set_maximum,
+                    int new_protection)
+{
+    return xsim_original_mach_vm_protect(target, address, size, set_maximum, new_protection);
+}
+
+__attribute__((visibility("default")))
+int mach_vm_deallocate(uint32_t target, uint64_t address, uint64_t size)
+{
+    return xsim_original_mach_vm_deallocate(target, address, size);
+}
+
+__attribute__((visibility("default")))
+int mach_vm_purgable_control(uint32_t target, uint64_t address, int control, int *state)
+{
+    return xsim_original_mach_vm_purgable_control(target, address, control, state);
+}
+
+__attribute__((visibility("default")))
+int mach_make_memory_entry_64(uint32_t target, uint64_t *size, uint64_t offset,
+                              int permission, uint32_t *object_handle, uint32_t parent_entry)
+{
+    return xsim_original_mach_make_memory_entry_64(target, size, offset, permission,
+                                                   object_handle, parent_entry);
+}
+
+__attribute__((visibility("default")))
+int __ulock_wait(uint32_t operation, void *addr, uint64_t value, uint32_t timeout)
+{
+    return xsim_original___ulock_wait(operation, addr, value, timeout);
+}
+
+__attribute__((visibility("default")))
+int __ulock_wake(uint32_t operation, void *addr, uint64_t wake_value)
+{
+    return xsim_original___ulock_wake(operation, addr, wake_value);
+}
+
+__attribute__((visibility("default")))
+uint64_t mach_generate_activity_id(uint32_t task, int count, uint64_t *activity_id)
+{
+    return xsim_original_mach_generate_activity_id(task, count, activity_id);
+}
+
+__attribute__((visibility("default")))
+int host_create_mach_voucher_trap(uint32_t host, void *recipes, int recipes_size,
+                                  uint32_t *voucher)
+{
+    return xsim_original_host_create_mach_voucher_trap(host, recipes, recipes_size, voucher);
+}
+
+__attribute__((visibility("default")))
+int getiopolicy_np(int iotype, int scope)
+{
+    return xsim_original_getiopolicy_np(iotype, scope);
+}

@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_getgroups sys_getgroups
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getgroups.h>
 
 #include <stddef.h>
@@ -85,7 +88,7 @@ long __setgroups(unsigned int size, const unsigned int* gidset) {
 	return 0;
 };
 
-long sys_getgroups(unsigned int size, int* gidset)
+long __attribute__((visibility("default"))) xsim_original_sys_getgroups(unsigned int size, int* gidset)
 {
 	// NOTE(facekapow): is this actually used anywhere?
 	//                  this seems like a vestige of the old UID/GID system (before we were faking it).

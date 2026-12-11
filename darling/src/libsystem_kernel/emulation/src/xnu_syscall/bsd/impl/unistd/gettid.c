@@ -1,3 +1,6 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_gettid sys_gettid
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/gettid.h>
 
 #include <stddef.h>
@@ -8,7 +11,7 @@
 
 #include <darlingserver/rpc.h>
 
-long sys_gettid(int* uid, int* gid)
+long __attribute__((visibility("default"))) xsim_original_sys_gettid(int* uid, int* gid)
 {
 	__getuidgid(uid, gid);
 	return 0;

@@ -385,11 +385,45 @@ make_fat(emulation)
 make_fat(emulation_dyld)
 
 
-target_sources(emulation PRIVATE xsim/bindings.S)
+set(xsim_folded_sources
+	xsim/activity.c
+	xsim/afunix.c
+	xsim/anonymous_vm.c
+	xsim/bootargs.c
+	xsim/bootargs_sysctl.c
+	xsim/channel.c
+	xsim/credentials.c
+	xsim/csops_status.c
+	xsim/fileport.c
+	xsim/filesystem.c
+	xsim/filesystem_identity.c
+	xsim/filesystem_private_dispatch.c
+	xsim/kernel_init.c
+	xsim/mach_msg2.c
+	xsim/mach_msg_aux.c
+	xsim/mk_timer_arm_leeway.c
+	xsim/process_lifecycle.c
+	xsim/proc_info.c
+	xsim/proc_info_platform_trace.c
+	xsim/proc_terminate.c
+	xsim/pthread_compat.c
+	xsim/remap_mmap.c
+	xsim/sandbox.c
+	xsim/spawnattr.c
+	xsim/spawn_ports.c
+	xsim/ulock.c
+	xsim/voucher.c
+	xsim/voucher_trap.c
+	xsim/workloop.c
+	xsim/workqueue.c
+)
 
-target_sources(emulation_dyld PRIVATE xsim/codesign.c xsim/darling_fcntl.c)
+target_sources(emulation PRIVATE ${xsim_folded_sources})
+set_source_files_properties(${xsim_folded_sources} PROPERTIES
+	COMPILE_FLAGS "-fvisibility=default -DXSIM_FILEPORT_BACKEND -DXSIM_WATCHPORTS_ENABLED -DXSIM_KERNEL_INIT_SPAWNATTR -DXSIM_KERNEL_INIT_KQUEUE -DXSIM_WORKQUEUE_ENABLE_FEATURES -DXSIM_WORKLOOP_ENABLE_FEATURES -DXSIM_WORKQUEUE_EVENT_WAIT -DXSIM_SYNC_IPC_VALIDATION -DXSIM_SYNC_IPC_BACKEND -DXSIM_WORKLOOP_LOCAL_HANDOFF -DXSIM_SANDBOX_BACKEND -DXSIM_FILESYSTEM_IDENTITY -DXSIM_FILESYSTEM_IDENTITY_CACHE"
+)
+if (TARGET_x86_64 OR TARGET_i386)
+	set_property(SOURCE xsim/anonymous_vm.c APPEND_STRING PROPERTY COMPILE_FLAGS " -mstackrealign")
+endif()
 
-target_sources(emulation PRIVATE xsim/proc_terminate.c)
-set_source_files_properties(xsim/proc_terminate.c PROPERTIES COMPILE_FLAGS "-fvisibility=default")
-
-target_sources(emulation_dyld PRIVATE xsim/dyld_originals.S)
+target_sources(emulation_dyld PRIVATE xsim/codesign.c xsim/darling_fcntl.c xsim/dyld_originals.c)

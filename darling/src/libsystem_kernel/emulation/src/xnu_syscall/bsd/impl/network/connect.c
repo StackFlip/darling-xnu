@@ -1,3 +1,7 @@
+#ifdef VARIANT_DYLD
+#define xsim_original_sys_connect sys_connect
+#define xsim_original_sys_connect_nocancel sys_connect_nocancel
+#endif
 #include <darling/emulation/xnu_syscall/bsd/impl/network/connect.h>
 
 #include <sys/socket.h>
@@ -20,13 +24,17 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
 
-long sys_connect(int fd, const void* name, int socklen)
+#ifndef VARIANT_DYLD
+long xsim_original_sys_connect_nocancel(int fd, const void* name, int socklen);
+#endif
+
+long __attribute__((visibility("default"))) xsim_original_sys_connect(int fd, const void* name, int socklen)
 {
 	CANCELATION_POINT();
-	return sys_connect_nocancel(fd, name, socklen);
+	return xsim_original_sys_connect_nocancel(fd, name, socklen);
 }
 
-long __attribute__((visibility("default"))) sys_connect_nocancel(int fd, const void* name, int socklen)
+long __attribute__((visibility("default"))) xsim_original_sys_connect_nocancel(int fd, const void* name, int socklen)
 {
 	int ret;
 	struct sockaddr_fixup* fixed;

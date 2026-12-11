@@ -103,38 +103,37 @@ long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int m
 		extern long xsim_sys_geteuid(void);
 		extern long xsim_sys_getegid(void);
 		if (mach_task_self_) {
-			long euid = xsim_sys_geteuid();
-			long egid = xsim_sys_getegid();
-			if (euid >= 0 && egid >= 0 && (euid != 0 || egid != 0)) {
-				/* Respect Linux fs.protected_regular=2: never fchown newly created
-				 * files inside sticky directories owned by another uid (such as
-				 * /tmp or /private/var/tmp 01777 0:0), which would otherwise break
-				 * subsequent O_CREAT opens by uid 0 with EACCES. */
-				char *slash = NULL;
-				for (char *p = vc.path; *p; ++p) {
-					if (*p == '/')
-						slash = p;
-				}
-				while (slash && slash > vc.path && slash[-1] == '/')
-					--slash;
-				const char *parent = ".";
-				if (slash == vc.path) {
-					parent = "/";
-				} else if (slash) {
-					*slash = '\0';
-					parent = vc.path;
-				}
-				struct {
-					uint32_t mask, blocksize;
-					uint64_t attributes;
-					uint32_t links, uid, gid;
-					uint16_t mode, spare;
-					uint64_t rest[28];
-				} pst = {0};
-				_Static_assert(sizeof(pst) == 256, "Linux statx ABI");
-				int st_rc = LINUX_SYSCALL(__NR_statx, vc.dfd, parent, 0, 0x0a, &pst);
-				if (st_rc == 0 && (pst.mask & 0x0a) == 0x0a
-				    && (!(pst.mode & 01000) || pst.uid == (unsigned int)euid)) {
+			/* Narrow to non-sticky, non-world-writable, non-root directories owned by
+			 * the caller's Darwin euid (e.g. var/db/lsd 0755 1000:1000), skipping /tmp,
+			 * /private/var/tmp (01777 0:0), 0777 dirs, and root-owned service dirs. */
+			char *slash = NULL;
+			for (char *p = vc.path; *p; ++p) {
+				if (*p == '/')
+					slash = p;
+			}
+			while (slash && slash > vc.path && slash[-1] == '/')
+				--slash;
+			const char *parent = ".";
+			if (slash == vc.path) {
+				parent = "/";
+			} else if (slash) {
+				*slash = '\0';
+				parent = vc.path;
+			}
+			struct {
+				uint32_t mask, blocksize;
+				uint64_t attributes;
+				uint32_t links, uid, gid;
+				uint16_t mode, spare;
+				uint64_t rest[28];
+			} pst = {0};
+			_Static_assert(sizeof(pst) == 256, "Linux statx ABI");
+			int st_rc = LINUX_SYSCALL(__NR_statx, vc.dfd, parent, 0, 0x0a, &pst);
+			if (st_rc == 0 && (pst.mask & 0x0a) == 0x0a
+			    && !(pst.mode & 01002) && pst.uid != 0) {
+				long euid = xsim_sys_geteuid();
+				long egid = xsim_sys_getegid();
+				if (euid == (long)pst.uid && egid >= 0) {
 #ifdef __NR_fchown32
 					(void)LINUX_SYSCALL(__NR_fchown32, ret, (unsigned int)euid, (unsigned int)egid);
 #else

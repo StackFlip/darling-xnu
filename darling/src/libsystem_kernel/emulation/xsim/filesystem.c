@@ -867,6 +867,26 @@ long xsim_sys_renameatx_np(int fromfd,const char *from,int tofd,const char *to,u
     return error<0?errno_linux_to_bsd(error):error;
 }
 
+/* Darwin syscall 245 (ffsctl). XNU vfs_syscalls.c:11643-11657 implements
+ * FSIOC_FD_ONLY_OPEN_ONCE by returning 0 iff vnode_usecount <= 1 and EBUSY
+ * otherwise. Linux F_SETLEASE(F_WRLCK) checks the same kernel invariant
+ * (succeeds iff no other open file description references the inode, returning
+ * -EAGAIN if another fd exists). Any other cmd returns -ENOTSUP truthfully. */
+#define XSIM_FSIOC_FD_ONLY_OPEN_ONCE 0xC0044115UL
+long xsim_sys_ffsctl(int fd,unsigned long cmd,void *data,unsigned int options)
+{
+    (void)data;(void)options;
+    if(fd<0)return -9; /* -EBADF */
+    if(cmd!=XSIM_FSIOC_FD_ONLY_OPEN_ONCE)return -45; /* -ENOTSUP */
+    long rc=xsim_syscall(__NR_fcntl,fd,1024 /* F_SETLEASE */,1 /* F_WRLCK */,0,0,0);
+    if(rc==0) {
+        (void)xsim_syscall(__NR_fcntl,fd,1024 /* F_SETLEASE */,2 /* F_UNLCK */,0,0,0);
+        return 0;
+    }
+    if(rc==-11 /* -LINUX_EAGAIN */)return -16; /* -BSD_EBUSY */
+    return errno_linux_to_bsd((int)rc);
+}
+
 /* The measured INODE64 bulk tuple, via the same held-descriptor metadata and
  * identity backends as getattrlist. XNU vfs_attrlist.c:3970-4185 consumes whole
  * entries only after copyout; :4420-4436 returns count, EOF0 or ERANGE.

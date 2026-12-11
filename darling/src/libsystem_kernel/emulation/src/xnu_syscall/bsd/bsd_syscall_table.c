@@ -31,6 +31,7 @@ extern void xsim_sys_initgroups(void);
 extern void xsim_sys_posix_spawn(void);
 extern void xsim_sysctlbyname_bootargs(void);
 extern void xsim_sys_access_extended(void);
+extern void xsim_sys_ffsctl(void);
 extern void xsim_sys_settid(void);
 extern void xsim_sys_gettid(void);
 extern void xsim_sys_iopolicysys(void);
@@ -985,6 +986,7 @@ void* __bsd_syscall_table[600] = {
 #ifndef VARIANT_DYLD
 	[126] = xsim_sys_setreuid,
 	[127] = xsim_sys_setregid,
+	[245] = xsim_sys_ffsctl,
 	[284] = xsim_sys_access_extended,
 	[375] = xsim_sys_kevent_id,
 	[381] = xsim_sys_sandbox_ms,

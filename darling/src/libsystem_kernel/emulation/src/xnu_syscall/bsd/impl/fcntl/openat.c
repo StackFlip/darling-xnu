@@ -96,6 +96,24 @@ long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int m
 	}
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
+#ifndef VARIANT_DYLD
+	else if ((flags & BSD_O_CREAT) && (flags & BSD_O_EXCL)) {
+		extern unsigned int mach_task_self_;
+		extern long xsim_sys_geteuid(void);
+		extern long xsim_sys_getegid(void);
+		if (mach_task_self_) {
+			long euid = xsim_sys_geteuid();
+			long egid = xsim_sys_getegid();
+			if (euid >= 0 && egid >= 0 && (euid != 0 || egid != 0)) {
+#ifdef __NR_fchown32
+				(void)LINUX_SYSCALL(__NR_fchown32, ret, (unsigned int)euid, (unsigned int)egid);
+#else
+				(void)LINUX_SYSCALL(__NR_fchown, ret, (unsigned int)euid, (unsigned int)egid);
+#endif
+			}
+		}
+	}
+#endif
 
 	return ret;
 }

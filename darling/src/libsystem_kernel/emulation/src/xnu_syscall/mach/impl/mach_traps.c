@@ -429,16 +429,19 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
+	if (size == 0)
+		return KERN_SUCCESS;
+
 	// XNU fails a fixed request over existing mappings (KERN_NO_SPACE) unless
-	// VM_FLAGS_OVERWRITE is given; callers such as libmalloc's nano region probe rely on that.
-	const int fixed_no_overwrite =!(flags & VM_FLAGS_ANYWHERE) && !(flags & VM_FLAGS_OVERWRITE);
+	// VM_FLAGS_OVERWRITE is given; callers such as libmalloc's nano region probe
+	// and large_try_realloc_in_place (VM_MEMORY_REALLOC) rely on that.
+	// Using mmap(MAP_FIXED_NOREPLACE) directly avoids the old mremap(addr-0x1000)
+	// hack, whose return value (*address - 0x1000) tripped the addr != *address
+	// check below and unmapped the caller's last page before returning KERN_NO_SPACE.
+	const int fixed_no_overwrite = !(flags & VM_FLAGS_ANYWHERE) && !(flags & VM_FLAGS_OVERWRITE);
 	if (!(flags & VM_FLAGS_ANYWHERE))
 		posix_flags |= fixed_no_overwrite ? MAP_FIXED_NOREPLACE : MAP_FIXED;
-	if ((flags >> 24) == VM_MEMORY_REALLOC)
-		addr = (void*)__linux_mremap(((char*)*address) - 0x1000, 0x1000, 0x1000 + size, 0, NULL);
-	else {
-		addr = mmap((void*)*address, size, prot, posix_flags, -1, 0);
-	}
+	addr = mmap((void*)*address, size, prot, posix_flags, -1, 0);
 
 	if (addr == MAP_FAILED)
 	{

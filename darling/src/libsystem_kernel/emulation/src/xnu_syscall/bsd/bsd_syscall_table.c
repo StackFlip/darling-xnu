@@ -322,6 +322,7 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_qos.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/abort_with_payload.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/mremap_encrypted.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/clonefile.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/csops.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/csrctl.h>
@@ -367,6 +368,8 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/process/getpriority.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/posix_spawn.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/setpriority.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/task_inspect_for_pid.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/task_read_for_pid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/vfork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/wait4.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/waitid.h>
@@ -459,7 +462,9 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/mknod.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pipe.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pread.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/preadv.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pwrite.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/pwritev.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/readlink.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/readlinkat.h>
@@ -961,35 +966,25 @@ void* __bsd_syscall_table[600] = {
 	[515] = sys_ulock_wait,
 	[516] = sys_ulock_wake,
 	[517] = sys_fclonefileat,
+	[489] = sys_mremap_encrypted,
+	[520] = sys_terminate_with_payload,
 	[521] = sys_abort_with_payload,
 	[524] = sys_setattrlistat,
+	[538] = sys_task_inspect_for_pid,
+	[539] = sys_task_read_for_pid,
+	[540] = sys_preadv,
+	[541] = sys_pwritev,
+	[542] = sys_preadv_nocancel,
+	[543] = sys_pwritev_nocancel,
+	[544] = sys_ulock_wait2,
 #ifndef VARIANT_DYLD
 	[126] = xsim_sys_setreuid,
-#else
-#endif
-#ifndef VARIANT_DYLD
 	[127] = xsim_sys_setregid,
-#else
-#endif
-#ifndef VARIANT_DYLD
 	[284] = xsim_sys_access_extended,
-#else
-#endif
-#ifndef VARIANT_DYLD
 	[375] = xsim_sys_kevent_id,
-#else
-#endif
-#ifndef VARIANT_DYLD
 	[381] = xsim_sys_sandbox_ms,
-#else
-#endif
-#ifndef VARIANT_DYLD
 	[488] = xsim_sys_renameatx_np,
-#else
-#endif
-#ifndef VARIANT_DYLD
 	[530] = xsim_sys_kqueue_workloop_ctl,
 	[545] = sys_proc_info_extended_id,
-#else
 #endif
 };

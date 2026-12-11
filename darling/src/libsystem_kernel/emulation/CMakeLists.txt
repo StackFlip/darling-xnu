@@ -141,6 +141,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 	src/xnu_syscall/bsd/impl/kqueue/kqueue.c
 	src/xnu_syscall/bsd/impl/misc/abort_with_payload.c
+	src/xnu_syscall/bsd/impl/misc/mremap_encrypted.c
 	src/xnu_syscall/bsd/impl/misc/clonefile.c
 	src/xnu_syscall/bsd/impl/misc/csops.c
 	src/xnu_syscall/bsd/impl/misc/csrctl.c
@@ -186,6 +187,8 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/process/getpriority.c
 	src/xnu_syscall/bsd/impl/process/posix_spawn.c
 	src/xnu_syscall/bsd/impl/process/setpriority.c
+	src/xnu_syscall/bsd/impl/process/task_inspect_for_pid.c
+	src/xnu_syscall/bsd/impl/process/task_read_for_pid.c
 	src/xnu_syscall/bsd/impl/process/vfork.c
 	src/xnu_syscall/bsd/impl/process/wait4.c
 	src/xnu_syscall/bsd/impl/process/waitid.c
@@ -278,7 +281,9 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/unistd/mknod.c
 	src/xnu_syscall/bsd/impl/unistd/pipe.c
 	src/xnu_syscall/bsd/impl/unistd/pread.c
+	src/xnu_syscall/bsd/impl/unistd/preadv.c
 	src/xnu_syscall/bsd/impl/unistd/pwrite.c
+	src/xnu_syscall/bsd/impl/unistd/pwritev.c
 	src/xnu_syscall/bsd/impl/unistd/read.c
 	src/xnu_syscall/bsd/impl/unistd/readlink.c
 	src/xnu_syscall/bsd/impl/unistd/readlinkat.c

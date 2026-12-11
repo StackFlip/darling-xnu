@@ -411,6 +411,7 @@ set(xsim_folded_sources
 	xsim/spawnattr.c
 	xsim/spawn_ports.c
 	xsim/ulock.c
+	xsim/unfair_lock_forward.c
 	xsim/voucher.c
 	xsim/voucher_trap.c
 	xsim/workloop.c

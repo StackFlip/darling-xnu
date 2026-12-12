@@ -19,6 +19,8 @@
 
 #include <darling/emulation/linux_premigration/ext/for-sysconfig.h>
 
+#include <sys/errno.h>
+
 #include <darling/emulation/conversion/errno.h>
 
 #include <xsim_rpc_features.h>
@@ -29,7 +31,12 @@ static int to_bsd_error(int result) {
 };
 
 int __darling_get_system_config(dserver_system_config_t* config) {
+#ifdef XSIM_RPC_HAS_GET_SYSTEM_CONFIG
 	return to_bsd_error(dserver_rpc_get_system_config(config, sizeof(*config)));
+#else
+	(void)config;
+	return ENOSYS;
+#endif
 };
 
 int __darling_set_system_config(const dserver_system_config_t* config) {

@@ -11,7 +11,10 @@ foreach(name IN ITEMS
 	iosurface_release iosurface_retain iosurface_set_usage
 	kernel_control_attach_utun kernel_control_open kernel_control_query
 	pthread_testcancel set_platform_identity set_system_config stopped_at_start take_sigexc_stop wait_system_config)
-	if(NOT rpc MATCHES "int dserver_rpc_${name}\\(")
+	if(rpc MATCHES "int dserver_rpc_${name}\\(")
+		string(TOUPPER "${name}" upper)
+		string(APPEND features "#define XSIM_RPC_HAS_${upper} 1\n")
+	else()
 		string(APPEND features
 			"static inline int xsim_missing_${name}(void) {\n"
 			"    static unsigned char reported;\n"

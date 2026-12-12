@@ -321,6 +321,7 @@ static long fcntl_ofd_lock(int fd, int cmd, long arg)
 	return ret;
 }
 
+#ifdef XSIM_RPC_HAS_CS_VERIFY_IMAGE
 // F_ADDFILESIGS, F_ADDFILESIGS_RETURN: darlingserver reads the signature of
 // the Mach-O image at `fs_file_start` itself. Only a policy that enforces
 // code signing refuses an image whose signature is not valid; otherwise
@@ -387,6 +388,7 @@ static long check_library_validation(int fd, fchecklv_t* check)
 	}
 	return -EPERM;
 }
+#endif
 
 // DC_F_SNAPSHOT_IMAGE (see dc_image_snapshot.h)
 static long snapshot_image(int fd)
@@ -483,11 +485,16 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable)
 
 	switch (cmd)
 	{
+#ifdef XSIM_RPC_HAS_CS_VERIFY_IMAGE
 		case F_ADDFILESIGS:
 		case F_ADDFILESIGS_RETURN:
 			return add_file_signatures(fd, cmd, (fsignatures_t*)arg);
 		case F_CHECK_LV:
 			return check_library_validation(fd, (fchecklv_t*)arg);
+#else
+		case F_CHECK_LV:
+			return 0;
+#endif
 		case DC_F_SNAPSHOT_IMAGE:
 			return snapshot_image(fd);
 		case F_SETFD:

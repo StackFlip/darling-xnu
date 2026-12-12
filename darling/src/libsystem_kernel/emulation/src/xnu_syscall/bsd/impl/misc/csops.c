@@ -16,6 +16,7 @@
 
 #include <xsim_rpc_features.h>
 
+#ifdef XSIM_RPC_HAS_CS_GET_STATE
 // csops() answers from the code signing state darlingserver records for each
 // process (see `dserver_cs_state_t`). The operations that change flags are
 // carried out there too, so every process sees the same state.
@@ -298,3 +299,44 @@ long __attribute__((visibility("default"))) xsim_original_sys_csops_audittoken(i
 
 	return csops_common(pid, ops, useraddr, usersize);
 }
+#else
+int cs_get_state(int pid, dserver_cs_state_t* state) {
+	(void)pid;
+	(void)state;
+	return -ENOSYS;
+}
+
+uint32_t cs_own_policy(void) {
+	return dserver_code_signing_policy_off;
+}
+
+long __attribute__((visibility("default"))) xsim_original_sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+	(void)pid;
+	int ret = 0;
+
+	switch (ops) {
+		case CS_OPS_STATUS: {
+			if (useraddr != NULL)
+				*(uint32_t*)useraddr = CS_VALID;
+		} break;
+
+		case CS_OPS_BLOB:
+		case CS_OPS_ENTITLEMENTS_BLOB:
+		case CS_OPS_IDENTITY: {
+			if (useraddr != NULL)
+				memset(useraddr, 0, usersize);
+		} break;
+
+		default: {
+			ret = -ENOSYS;
+		} break;
+	}
+
+	return ret;
+}
+
+long __attribute__((visibility("default"))) xsim_original_sys_csops_audittoken(int pid, unsigned int ops, void* useraddr, size_t usersize, audit_token_t* audit_token) {
+	(void)audit_token;
+	return sys_csops(pid, ops, useraddr, usersize);
+}
+#endif

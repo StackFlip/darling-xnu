@@ -380,6 +380,39 @@ static bool emulate_arm64_sigsegv_tpidrro(const struct linux_siginfo* info, stru
 }
 #endif
 
+static void log_sigexc_fault(int signum, const struct linux_siginfo* info, const struct linux_ucontext* ctxt)
+{
+	switch (signum) {
+		case LINUX_SIGSEGV:
+		case LINUX_SIGBUS:
+		case LINUX_SIGILL:
+		case LINUX_SIGFPE:
+		case LINUX_SIGABRT:
+		case LINUX_SIGTRAP:
+			break;
+		default:
+			return;
+	}
+
+	const struct linux_gregset* regs = &ctxt->uc_mcontext.gregs;
+#if defined(__x86_64__)
+	uintptr_t pc = regs->rip, sp = regs->rsp;
+#elif defined(__i386__)
+	uintptr_t pc = regs->eip, sp = regs->esp;
+#elif defined(__aarch64__) || defined(__arm64__)
+	uintptr_t pc = regs->pc, sp = regs->sp;
+#endif
+
+	// User-generated signals store the sender PID/UID in the si_addr union.
+	void* addr = info->si_code > 0 ? info->si_addr : NULL;
+	// __simple_fprintf formats into a 512-byte stack buffer and issues one
+	// raw Linux write. __simple_kprintf would enter the server via RPC.
+	__simple_fprintf(2,
+		"XSIM_SIGEXC_FAULT pid=%ld tid=%ld sig=%d code=%d addr=%p pc=%p sp=%p\n",
+		LINUX_SYSCALL0(__NR_getpid), LINUX_SYSCALL0(__NR_gettid), signum,
+		info->si_code, addr, (void*)pc, (void*)sp);
+}
+
 void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
 {
 #if defined(__aarch64__) || defined(__arm64__)
@@ -388,6 +421,7 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 	if (linux_signum == LINUX_SIGSEGV && emulate_arm64_sigsegv_tpidrro(info, ctxt))
 		return;
 #endif
+	log_sigexc_fault(linux_signum, info, ctxt);
 	int status = dserver_rpc_interrupt_enter();
 
 	if (status != 0) {

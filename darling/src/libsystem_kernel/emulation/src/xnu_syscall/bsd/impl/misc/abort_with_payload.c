@@ -8,7 +8,7 @@
 
 long sys_abort_with_payload(unsigned int reason_namespace, unsigned long long reason_code, void *payload, unsigned int payload_size, const char *reason_string, unsigned long long reason_flags)
 {
-	__simple_printf("abort_with_payload: reason: %s; code: %lu\n",
+	__simple_printf("abort_with_payload: reason: %s; code: %llu\n",
 	                reason_string ? reason_string : "(null)", reason_code);
 	// First raise SIGABRT for the current thread so a coredump / signal
 	// handler can run. Then ensure the process actually terminates — caller
@@ -21,8 +21,13 @@ long sys_abort_with_payload(unsigned int reason_namespace, unsigned long long re
 
 long sys_terminate_with_payload(int pid, unsigned int reason_namespace, unsigned long long reason_code, void *payload, unsigned int payload_size, const char *reason_string, unsigned long long reason_flags)
 {
-	__simple_printf("terminate_with_payload: pid=%d reason: %s; code: %lu\n",
-	                pid, reason_string ? reason_string : "(null)", reason_code);
+	struct { long tv_sec, tv_nsec; } now;
+	long long mono_ns = -1;
+	if (LINUX_SYSCALL2(__NR_clock_gettime, 1 /* CLOCK_MONOTONIC */, &now) == 0)
+		mono_ns = now.tv_sec * 1000000000LL + now.tv_nsec;
+
+	__simple_fprintf(2, "terminate_with_payload: pid=%d reason: %s; code: %llu; mono_ns=%lld\n",
+	                 pid, reason_string ? reason_string : "(null)", reason_code, mono_ns);
 	// On Darwin this targets the given pid; we approximate by exiting if it
 	// refers to us (pid<=0 means current process group / -1 means self in
 	// many call sites). For other pids we send SIGKILL.
@@ -30,6 +35,5 @@ long sys_terminate_with_payload(int pid, unsigned int reason_namespace, unsigned
 		LINUX_SYSCALL1(__NR_exit_group, 128 + SIGKILL);
 		__builtin_unreachable();
 	}
-	sys_kill(pid, SIGKILL, 1);
-	return 0;
+	return sys_kill(pid, SIGKILL, 1);
 }

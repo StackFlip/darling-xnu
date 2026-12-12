@@ -5,17 +5,24 @@
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/misc/getrlimit.h>
 #include <darling/emulation/conversion/network/duct.h>
 #include <darling/emulation/conversion/network/socket.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
-#include <darling/emulation/xnu_syscall/bsd/helper/network/xsim_necp_impl.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/xsim_pfroute_impl.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+
+#include <darling/emulation/xnu_syscall/bsd/helper/network/kernel_control.h>
 
 long sys_socket(int domain, int type, int protocol)
 {
 	int ret;
 	int linux_domain;
+
+	if (domain == PF_SYSTEM)
+		return kernel_control_open(type, protocol);
 
 	switch (domain)
 	{
@@ -36,8 +43,7 @@ long sys_socket(int domain, int type, int protocol)
 	}
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SOCKET,
-			((long[6]) { linux_domain, type, protocol }));
+	ret = LINUX_SOCKETCALL(LINUX_SYS_SOCKET, linux_domain, type, protocol);
 #else
 	ret = LINUX_SYSCALL(__NR_socket, linux_domain, type, protocol);
 #endif
@@ -48,13 +54,17 @@ long sys_socket(int domain, int type, int protocol)
 		// process already has all 1024 of its soft-limited fd slots taken,
 		// so the very first user socket() call hits EMFILE. Raise the soft
 		// limit to the hard limit (~512k in our container) and retry.
-		struct { unsigned long cur; unsigned long max; } rlim = {0, 0};
-		LINUX_SYSCALL(__NR_prlimit64, 0, 7 /*RLIMIT_NOFILE*/, 0, &rlim);
-		struct { unsigned long cur; unsigned long max; } newrlim = { rlim.max, rlim.max };
-		LINUX_SYSCALL(__NR_prlimit64, 0, 7, &newrlim, 0);
+		// prlimit64 always takes 64-bit limits, also on i386.
+		struct xnu_rlimit rlim;
+		if (LINUX_SYSCALL(__NR_prlimit64, 0, LINUX_RLIMIT_NOFILE, 0, &rlim) == 0
+			&& rlim.rlim_cur < rlim.rlim_max)
+		{
+			rlim.rlim_cur = rlim.rlim_max;
+			LINUX_SYSCALL(__NR_prlimit64, 0, LINUX_RLIMIT_NOFILE, &rlim, 0);
+		}
 
 #ifdef __NR_socketcall
-		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SOCKET, ((long[6]){ linux_domain, type, protocol }));
+		ret = LINUX_SOCKETCALL(LINUX_SYS_SOCKET, linux_domain, type, protocol);
 #else
 		ret = LINUX_SYSCALL(__NR_socket, linux_domain, type, protocol);
 #endif
@@ -63,25 +73,10 @@ long sys_socket(int domain, int type, int protocol)
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 
+	ret = nofile_limit_check_new(ret);
+	if (ret >= 0)
+		nosigpipe_created(ret);
 	return ret;
-}
-
-long sys_necp_open(int flags)
-{
-	return xsim_necp_open_impl(flags);
-}
-
-long sys_necp_client_action(int necp_fd, uint32_t action,
-			    uint8_t *client_id, size_t client_id_len,
-			    uint8_t *buffer, size_t buffer_size)
-{
-	return xsim_necp_client_action_with_routes(
-		necp_fd, action, client_id, client_id_len, buffer, buffer_size, NULL);
-}
-
-void xsim_necp_on_close(int fd)
-{
-	xsim_necp_on_close_impl(fd);
 }
 
 int xsim_pfroute_try_write(int fd, const void *buf, unsigned long len, long *retval_out)

@@ -1,25 +1,19 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/fgetxattr.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/xattr/xattr_utils.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
 
-#include "xattr_user.h"
+#include <darling/emulation/common/base.h>
+#include <darling/emulation/conversion/errno.h>
 
 long sys_fgetxattr(int fd, const char* name, char* value,
 		unsigned long size, unsigned int pos, int options)
 {
-	int ret;
-	char prefixed[XSIM_XATTR_NAME_BUF];
+	struct xattr_target target;
 
-	(void)options;
-	if (pos != 0)
-		return -ERANGE;
+	target.fd = fd;
+	target.dfd = -100;
+	target.path = NULL;
+	target.nofollow = 0;
 
-	ret = xsim_xattr_prefix_name(name, prefixed, sizeof(prefixed));
-	if (ret < 0)
-		return ret;
-
-	ret = LINUX_SYSCALL(__NR_fgetxattr, fd, prefixed, value, size);
-
-	if (ret < 0)
-		return xsim_xattr_errno(ret);
-
-	return ret;
+	return xattr_store_get(&target, name, value, size, pos, options);
 }

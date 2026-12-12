@@ -10,6 +10,7 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/kernel_control.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/xsim_net_linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
@@ -24,17 +25,45 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
 
-#ifndef VARIANT_DYLD
-long xsim_original_sys_connect_nocancel(int fd, const void* name, int socklen);
-#endif
+static long sys_connect_common(int fd, const void* name, int socklen, bool cancelable);
+
+#include <darling/emulation/xnu_syscall/bsd/impl/network/getsockopt.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/network/getpeername.h>
+
+// QUIRK: on a non-blocking stream socket whose connection attempt has
+// completed, a further connect() fails with EISCONN. Linux instead reports
+// success once, because it treats the call as confirming the pending attempt.
+// Evidence: black-box observation on macOS 26.7.3 (tier 2): the repeated call
+// returns EALREADY while the attempt is pending and EISCONN afterwards, never 0;
+// connect(2) documents EISCONN for an already connected socket.
+// Test: tests/src/socket_nonblocking_connect.c (check_repeat_done and the
+// repeated connect right after the connect started).
+static int stream_already_connected(int fd)
+{
+	int type = 0, typelen = sizeof(type);
+	long flags = LINUX_SYSCALL(__NR_fcntl, fd, 3 /*F_GETFL*/, 0);
+	char peer[128];
+	int peerlen = sizeof(peer);
+
+	if (flags < 0 || !(flags & 0x800 /*O_NONBLOCK*/))
+		return 0;
+	if (sys_getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &typelen) < 0 || type != SOCK_STREAM)
+		return 0;
+	return sys_getpeername(fd, peer, &peerlen) == 0;
+}
 
 long __attribute__((visibility("default"))) xsim_original_sys_connect(int fd, const void* name, int socklen)
 {
 	CANCELATION_POINT();
-	return xsim_original_sys_connect_nocancel(fd, name, socklen);
+	return sys_connect_common(fd, name, socklen, true);
 }
 
 long __attribute__((visibility("default"))) xsim_original_sys_connect_nocancel(int fd, const void* name, int socklen)
+{
+	return sys_connect_common(fd, name, socklen, false);
+}
+
+static long sys_connect_common(int fd, const void* name, int socklen, bool cancelable)
 {
 	int ret;
 	struct sockaddr_fixup* fixed;
@@ -42,16 +71,26 @@ long __attribute__((visibility("default"))) xsim_original_sys_connect_nocancel(i
 	if (socklen <= 0 || socklen > 512)
 		return -EINVAL;
 
+	if (name && socklen >= 2 && ((const struct sockaddr *)name)->sa_family == AF_SYSTEM)
+		return kernel_control_connect(fd, name, socklen);
+
 	fixed = __builtin_alloca(sockaddr_fixup_size_from_bsd(name, socklen));
-	ret = socklen = sockaddr_fixup_from_bsd(fixed, name, socklen);
+	int dir_fd;
+	ret = socklen = sockaddr_fixup_from_bsd_for_call(fixed, name, socklen, &dir_fd);
 	if (ret < 0)
 		return ret;
 
+	if (((const struct sockaddr*) name)->sa_family != AF_UNSPEC && stream_already_connected(fd)) {
+		sockaddr_fixup_release(dir_fd);
+		return -EISCONN;
+	}
+
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_CONNECT, ((long[6]) { fd, (long)fixed, socklen }));
+	ret = LINUX_SOCKETCALL_C(cancelable, LINUX_SYS_CONNECT, fd, fixed, socklen);
 #else
-	ret = LINUX_SYSCALL(__NR_connect, fd, fixed, socklen);
+	ret = LINUX_SYSCALL_C(cancelable, __NR_connect, fd, fixed, socklen);
 #endif
+	sockaddr_fixup_release(dir_fd);
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);

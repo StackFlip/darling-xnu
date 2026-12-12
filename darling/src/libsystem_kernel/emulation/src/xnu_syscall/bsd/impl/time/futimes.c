@@ -31,7 +31,7 @@ long sys_futimes(int fd, struct bsd_timeval* tv)
 		ts[1].tv_nsec = (long)tv[1].tv_usec * 1000L;
 	}
 
-	ret = LINUX_SYSCALL(__NR_utimensat, fd, NULL, tv != NULL ? ts : NULL, 0);
+	ret = LINUX_SYSCALL(__NR_utimensat, fd, NULL, (tv != NULL ? ts : NULL), 0);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 

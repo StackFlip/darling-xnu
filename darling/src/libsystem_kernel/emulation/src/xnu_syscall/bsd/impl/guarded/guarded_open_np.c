@@ -283,7 +283,7 @@ long sys_guarded_open_dprotected_np(
 	return xsim_guarded_open_common(filename, guardid, guardflags, flags, dpflags, mode);
 }
 
-long sys_change_fdguard_np(
+long xsim_change_fdguard_np(
 	int fd,
 	const uint64_t* guard,
 	unsigned int guardflags,

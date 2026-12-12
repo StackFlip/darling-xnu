@@ -25,9 +25,12 @@ __darling_machdep_syscall:
 
 #elif defined(__i386__)
 
+// The arguments are copied after the stack space for them is reserved: the area below the stack
+// pointer is not ours, a signal frame can be built there at any instruction (a handler that
+// interrupted the copy would overwrite the arguments already stored).
 #define copy_arg(off) \
-	movl	8+off(%esp), %ecx ;\
-	movl	%ecx, -24+off(%esp)
+	movl	8+24+off(%esp), %ecx ;\
+	movl	%ecx, off(%esp)
 
 __darling_machdep_syscall:
 	calll	1f
@@ -36,9 +39,11 @@ __darling_machdep_syscall:
 2:
 	movl	L___machdep_syscall_table$non_lazy_ptr-1b(%ecx), %ecx
 	andl	$0xffff, %eax // Because there is some extra stuff in upper bytes we don't need
-	movl	(%ecx,%eax,4), %eax
-	test	%eax, %eax
-	jz		.no_sys
+	movl	(%ecx,%eax,4), %ecx
+	test	%ecx, %ecx
+	jz		.no_sys // with the trap number still in %eax
+	movl	%ecx, %eax
+	subl	$24, %esp
 	// Copy arguments
 	copy_arg(0)
 	copy_arg(4)
@@ -46,12 +51,11 @@ __darling_machdep_syscall:
 	copy_arg(12)
 	copy_arg(16)
 	copy_arg(20)
-	subl	$24, %esp
 	call	*%eax
 	addl	$24, %esp
 	ret
 .no_sys:
-	pushl	%ecx
+	pushl	%eax // the trap number
 	call	___unknown_syscall_machdep
 	addl	$4, %esp
 	ret
@@ -82,6 +86,15 @@ __darling_machdep_syscall:
 	mov  x0, x16
 	bl   ___unknown_syscall_machdep
 	b    .std_ret
+
+#elif defined(__ppc__)
+
+#include <darling/emulation/xnu_syscall/ppc_dispatch.h>
+
+__darling_machdep_syscall:
+	PPC_DISPATCH(___machdep_syscall_table, 10, ___unknown_syscall_machdep)
+
+	PPC_DISPATCH_TABLE_POINTER(___machdep_syscall_table)
 
 #else
 #	error Missing assembly

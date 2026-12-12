@@ -35,7 +35,7 @@ extern int xsim_original_mach_vm_protect(uint32_t,uint64_t,uint64_t,int,int);
 extern long xsim_original_sys_mprotect(void *,size_t,int);
 extern int xsim_original_mach_vm_deallocate(uint32_t,uint64_t,uint64_t);
 extern long xsim_original_sys_fork(void);
-extern void *xsim_original_sys_mmap(void *,unsigned long,int,int,int,long);
+extern void *xsim_original_sys_mmap(void *,unsigned long,int,int,int,long long);
 extern long xsim_original_sys_munmap(void *,size_t);
 enum { K_INVALID_ADDRESS=1,K_PROTECTION_FAILURE=2,K_NO_SPACE=3,K_INVALID_ARGUMENT=4,K_RESOURCE_SHORTAGE=6,K_NOT_SUPPORTED=46 };
 #define SYS_WRITE __NR_write
@@ -2043,7 +2043,7 @@ int mach_make_memory_entry_64(uint32_t task,uint64_t *size,uint64_t offset,
     return xsim_mach_make_memory_entry_64(task,size,offset,permission,handle,parent);
 }
 __attribute__((visibility("default")))
-void *sys_mmap(void *start,unsigned long len,int prot,int flags,int fd,long pos)
+void *sys_mmap(void *start,unsigned long len,int prot,int flags,int fd,long long pos)
 {
     return (void *)(uintptr_t)xsim_sys_mmap(start,(size_t)len,prot,flags,fd,(int64_t)pos);
 }

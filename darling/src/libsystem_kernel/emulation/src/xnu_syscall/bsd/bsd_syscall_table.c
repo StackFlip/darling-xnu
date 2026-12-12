@@ -292,7 +292,10 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 }
 /* XSIM_WORK_INTERVAL_CTL_END */
 
+#include <darling/emulation/xnu_syscall/bsd/impl/aio/aio.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/audit/audit_addr.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/audit/auditon.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/audit/audit.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/audit/audit_session_join.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/audit/audit_session_port.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/audit/audit_session_self.h>
@@ -314,6 +317,7 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/openat.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/guarded/change_fdguard_np.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_close_np.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_kqueue_np.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
@@ -325,11 +329,13 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/abort_with_payload.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/mremap_encrypted.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/mach/mach_eventlink.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/clonefile.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/csops.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/csrctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fileport_makefd.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fileport_makeport.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/fsctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsgetpath.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getentropy.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/gethostuuid.h>
@@ -337,6 +343,9 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrlimit.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrusage.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/iopolicysys.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/kdebug_trace.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/mac_syscall.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/os_fault_with_payload.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/proc_info.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/ptrace.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/reboot.h>
@@ -345,7 +354,9 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/shared_region_check_np.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/syscall.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/sysctl.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/thread_selfcounts.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/thread_selfid.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/thread_selfusage.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/madvise.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/mman/msync.h>
@@ -360,6 +371,9 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/network/recvfrom.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/recvmsg.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/sendmsg.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/network/sendfile.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/network/msg_x.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/network/necp.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/sendto.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/setsockopt.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/shutdown.h>
@@ -407,6 +421,7 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/mkdir.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/mkdirat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/mkfifo.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/stat/mkfifoat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/rmdir.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/stat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/stat64_extended.h>
@@ -418,6 +433,8 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/time/futimes.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/getitimer.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/time/ntp_adjtime.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/time/ntp_gettime.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/setitimer.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/utimes.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/access.h>
@@ -462,6 +479,7 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/linkat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/lseek.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/mknod.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/mknodat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pipe.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pread.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/preadv.h>
@@ -473,6 +491,7 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/readv.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/rename.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/renameat.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/renameatx_np.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/setegid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/seteuid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/setgid.h>
@@ -514,7 +533,9 @@ static long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id,
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/setattrlistat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/setxattr.h>
 
-void* __bsd_syscall_table[600] = {
+long sys_process_policy(int scope, int action, int policy, int subtype, void* attrp, int pid, unsigned long long tid);
+
+void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[0] = sys_syscall,
 	[1] = sys_exit,
 	[2] = sys_fork,
@@ -698,6 +719,8 @@ void* __bsd_syscall_table[600] = {
 	[170] = sys_csops_audittoken,
 #endif
 	[173] = sys_waitid,
+	[179] = sys_kdebug_trace64,
+	[180] = sys_kdebug_trace,
 #ifndef VARIANT_DYLD
 	[181] = xsim_sys_setgid,
 #else
@@ -714,6 +737,7 @@ void* __bsd_syscall_table[600] = {
 	[183] = sys_seteuid,
 #endif
 	[184] = sys_sigreturn,
+	[186] = sys_thread_selfcounts,
 	[187] = sys_fdatasync,
 	[188] = sys_stat,
 	[189] = sys_fstat,
@@ -735,8 +759,8 @@ void* __bsd_syscall_table[600] = {
 	[203] = sys_mlock,
 	[204] = sys_munlock,
 	[216] = sys_open_dprotected_np,
+	[218] = sys_openat_dprotected_np,
 	[217] = sys_statv,
-	[218] = sys_lstatv,
 	[219] = sys_fstatv,
 #ifndef VARIANT_DYLD
 	[220] = xsim_sys_getattrlist,
@@ -764,6 +788,7 @@ void* __bsd_syscall_table[600] = {
 	[239] = sys_fremovexattr,
 	[240] = sys_listxattr,
 	[241] = sys_flistxattr,
+	[242] = sys_fsctl,
 #ifndef VARIANT_DYLD
 	[243] = xsim_sys_initgroups,
 #else
@@ -813,11 +838,20 @@ void* __bsd_syscall_table[600] = {
 	[308] = sys_psynch_rw_unlock,
 	[310] = sys_getsid,
 	[312] = sys_psynch_cvclrprepost,
+	[313] = sys_aio_fsync,
+	[314] = sys_aio_return,
+	[315] = sys_aio_suspend,
+	[316] = sys_aio_cancel,
+	[317] = sys_aio_error,
+	[318] = sys_aio_read,
+	[319] = sys_aio_write,
+	[320] = sys_lio_listio,
 #ifndef VARIANT_DYLD
 	[322] = xsim_sys_iopolicysys,
 #else
 	[322] = sys_iopolicysys,
 #endif
+	[323] = sys_process_policy,
 	[327] = sys_issetugid,
 	[328] = sys_pthread_kill,
 	[329] = sys_sigprocmask, // __pthread_sigmask
@@ -831,6 +865,7 @@ void* __bsd_syscall_table[600] = {
 #else
 	[336] = sys_proc_info,
 #endif
+	[337] = sys_sendfile,
 	[338] = sys_stat64,
 	[339] = sys_fstat64,
 	[340] = sys_lstat64,
@@ -843,6 +878,8 @@ void* __bsd_syscall_table[600] = {
 	[347] = sys_getfsstat64,
 	[348] = sys_pthread_chdir,
 	[349] = sys_pthread_fchdir,
+	[350] = sys_audit,
+	[351] = sys_auditon,
 	[357] = sys_getaudit_addr,
 	[358] = sys_setaudit_addr,
 #ifndef VARIANT_DYLD
@@ -864,6 +901,11 @@ void* __bsd_syscall_table[600] = {
 #else
 	[374] = sys_kevent_qos,
 #endif
+	[480] = sys_recvmsg_x,
+	[481] = sys_sendmsg_x,
+	[496] = sys_mach_eventlink_signal,
+	[497] = sys_mach_eventlink_wait_until,
+	[498] = sys_mach_eventlink_signal_wait_until,
 	[394] = sys_pselect,
 	[395] = sys_pselect_nocancel,
 	[396] = sys_read_nocancel,
@@ -910,8 +952,10 @@ void* __bsd_syscall_table[600] = {
 #endif
 	[414] = sys_pread_nocancel,
 	[415] = sys_pwrite_nocancel,
+	[416] = sys_waitid_nocancel,
 	[417] = sys_poll_nocancel,
 	[420] = sys_sem_wait_nocancel,
+	[421] = sys_aio_suspend_nocancel,
 	[422] = sys_sigwait_nocancel,
 	[423] = sys_semwait_signal_nocancel,
 	[427] = sys_fsgetpath,
@@ -959,6 +1003,7 @@ void* __bsd_syscall_table[600] = {
 	[476] = sys_getattrlistat,
 #endif
 	[478] = sys_bsdthread_ctl,
+	[482] = sys_thread_selfusage,
 	[483] = sys_csrctl,
 	[484] = sys_guarded_open_dprotected_np,
 	[485] = sys_guarded_write_np,
@@ -976,6 +1021,9 @@ void* __bsd_syscall_table[600] = {
 	[520] = sys_terminate_with_payload,
 	[521] = sys_abort_with_payload,
 	[524] = sys_setattrlistat,
+	[527] = sys_ntp_adjtime,
+	[528] = sys_ntp_gettime,
+	[529] = sys_os_fault_with_payload,
 	[538] = sys_task_inspect_for_pid,
 	[539] = sys_task_read_for_pid,
 	[540] = sys_preadv,
@@ -993,5 +1041,11 @@ void* __bsd_syscall_table[600] = {
 	[488] = xsim_sys_renameatx_np,
 	[530] = xsim_sys_kqueue_workloop_ctl,
 	[545] = sys_proc_info_extended_id,
+#else
+	[245] = sys_ffsctl,
+	[381] = sys___mac_syscall,
+	[488] = sys_renameatx_np,
 #endif
+	[553] = sys_mkfifoat,
+	[554] = sys_mknodat,
 };

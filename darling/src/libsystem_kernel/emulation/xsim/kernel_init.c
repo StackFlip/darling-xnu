@@ -9,6 +9,9 @@
 #include "spawn_ports.h"
 #endif
 #include <stdatomic.h>
+#ifndef XSIM_KERNEL_INIT_TEST
+#include <_libkernel_init.h>
+#endif
 
 extern long xsim_original_sys_posix_spawn(int *,const char *,const void *,char **,char **);
 extern void xsim_original___libkernel_init(const struct xsim_kernel_functions *,
@@ -218,12 +221,24 @@ void xsim_libkernel_init(const struct xsim_kernel_functions *functions,
         (void)xsim_syscall(__NR_exit_group, 1, 0, 0, 0, 0, 0);
         __builtin_trap();
     }
+    /* Upstream keeps private callbacks outside Apple's versioned prefix.
+     * Publish our own table before mach_init looks up the loader handoff.
+     * xsim_sys_posix_spawn gates the spawn hooks on Libc registration. */
+    if (adapted == &translated && !_darling_libkernel_functions) {
+        static struct _darling_libkernel_functions hooks;
+        hooks.dyld_func_lookup = adapted->dyld_func_lookup;
+        hooks.posix_spawn_prepare = spawn_prepare;
+        hooks.posix_spawn_parent = spawn_parent;
+        hooks.posix_spawn_child = spawn_child;
+        hooks.kqueue_closed_fd = adapted->kqueue_closed_fd;
+        hooks.kqueue_close = adapted->kqueue_close;
+        _darling_libkernel_functions = &hooks;
+    }
     xsim_original___libkernel_init(adapted, envp, apple, vars);
 }
-void __libkernel_init(const struct xsim_kernel_functions *functions,
-                      const char *const envp[], const char *const apple[],
-                      const void *vars)
+void __libkernel_init(_libkernel_functions_t functions, const char *envp[],
+                      const char *apple[], const struct ProgramVars *vars)
 {
-    xsim_libkernel_init(functions, envp, apple, vars);
+    xsim_libkernel_init((const struct xsim_kernel_functions *)functions, envp, apple, vars);
 }
 #endif

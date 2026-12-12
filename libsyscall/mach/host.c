@@ -37,7 +37,11 @@ kern_return_t
 host_get_atm_diagnostic_flag(host_t host __unused,
     uint32_t *diagnostic_flag)
 {
+#if defined(__ppc__)
+	*diagnostic_flag = 0; // there is no commpage on 32-bit PowerPC
+#else
 	*diagnostic_flag = COMM_PAGE_READ(uint32_t, ATM_DIAGNOSTIC_CONFIG);
+#endif
 	return KERN_SUCCESS;
 }
 
@@ -72,6 +76,18 @@ host_check_multiuser_mode(host_t host __unused,
 	(void)multiuser_mode;
 	return KERN_NOT_SUPPORTED;
 #endif
+}
+
+/*
+ * macOS 13 (xnu-8792) renamed the MIG routine host_get_io_master to
+ * host_get_io_main (same routine id 205); IOKit's IOMasterPort-to-IOMainPort
+ * rename was macOS 12. Binaries built against newer SDKs, and the IOKit in the
+ * macOS shared cache, import the new name.
+ */
+kern_return_t
+host_get_io_main(host_t host, mach_port_t *io_main)
+{
+	return host_get_io_master(host, io_main);
 }
 
 extern kern_return_t

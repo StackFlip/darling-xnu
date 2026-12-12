@@ -12,14 +12,11 @@
 long __attribute__((visibility("default"))) sys_ulock_wake(uint32_t operation, void* addr, uint64_t wake_value)
 {
 	int ret, op;
-	bool no_errno = operation & XNU_ULF_NO_ERRNO;
-
-	// char buf[100];
-	// __simple_sprintf(buf, "ulock_wake on %p", addr);
-	// lkm_call(0x1024, buf);
 
 	op = operation & XNU_UL_OPCODE_MASK;
-	if (op == XNU_UL_COMPARE_AND_WAIT || op == XNU_UL_UNFAIR_LOCK)
+	if (op == XNU_UL_COMPARE_AND_WAIT || op == XNU_UL_UNFAIR_LOCK ||
+		op == XNU_UL_COMPARE_AND_WAIT_SHARED || op == XNU_UL_UNFAIR_LOCK64_SHARED ||
+		op == XNU_UL_COMPARE_AND_WAIT64 || op == XNU_UL_COMPARE_AND_WAIT64_SHARED)
 	{
 		int value;
 
@@ -30,17 +27,23 @@ long __attribute__((visibility("default"))) sys_ulock_wake(uint32_t operation, v
 		else
 			value = 1;
 
-		ret = LINUX_SYSCALL(__NR_futex, addr, FUTEX_WAKE | FUTEX_PRIVATE_FLAG,
+		// A 64-bit wait is queued on both halves of the word (see ulock_wait64()), so waking the
+		// address reaches it. The shared operations wait on the process-shared futex key.
+		ret = LINUX_SYSCALL(__NR_futex, addr,
+			FUTEX_WAKE | (xnu_ulock_op_is_shared(op) ? 0 : FUTEX_PRIVATE_FLAG),
 			value);
+
+		// ulock_wake reports ENOENT when no thread was waiting
+		if (ret == 0)
+			return -ENOENT;
 	}
 	else
-		return no_errno ? -(EINVAL | 0x800) : -EINVAL;
+		return -EINVAL;
 
+	// Returned verbatim to ULF_NO_ERRNO callers, which switch on the exact -errno.
 	if (ret < 0)
 	{
 		ret = errno_linux_to_bsd(ret);
-		if (no_errno)
-			ret &= ~0x800;
 	} else {
 		// callers of ulock_wake expect it to return 0 on success
 		ret = 0;

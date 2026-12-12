@@ -36,6 +36,10 @@ LEAF(___syscall, 0)
 	popl	%eax		// syscall number
 	pushl	%ecx
 	UNIX_SYSCALL_TRAP
+#ifdef DARLING
+	// Darling dispatcher returns raw -errno, not a reliable CF.
+	DARLING_SYSCALL_RESULT_TO_CF
+#endif
 	movl	(%esp),%edx	// add one element to stack so
 #ifdef DARLING
 	// Pushing ecx will cause a i386 process
@@ -74,6 +78,10 @@ MI_ENTRY_POINT(___syscall)
 		ldr x7, [sp, #48]
 		DO_SYSCALL(SYS_syscall, cerror)
 		ret
+#elif defined(__ppc__)
+
+__SYSCALL(___syscall, syscall, 0)
+
 #else
 #error Unsupported architecture
 #endif

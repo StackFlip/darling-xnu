@@ -1,11 +1,5 @@
-extern int kqueue_close(int);
-extern void kqueue_closed_fd(int);
 #ifndef VARIANT_DYLD
 extern void xsim_workqueue_closed_fd(int);
-#endif
-#ifdef VARIANT_DYLD
-#define xsim_original_kqueue_close kqueue_close
-#define xsim_original_kqueue_closed_fd kqueue_closed_fd
 #endif
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 
@@ -20,14 +14,11 @@ extern void xsim_workqueue_closed_fd(int);
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
 #include <darling/emulation/conversion/network/getsockopt.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/socket.h>
-
-__attribute__((weak))
-__attribute__((visibility("default")))
-int __attribute__((visibility("default"))) xsim_original_kqueue_close(int kq) { return 0; }
-
-__attribute__((weak))
-__attribute__((visibility("default")))
-void __attribute__((visibility("default"))) xsim_original_kqueue_closed_fd(int fd) {}
+#include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/select/select.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/sockopt_extra.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 
 long sys_close(int fd)
 {
@@ -46,10 +37,23 @@ long xsim_close_fd_bypass_user_guard(int fd)
 		return 0;
 	}
 
-	if (kqueue_close(fd)) {
-		// this FD belongs to libkqueue and it will take care of closing it
+	if (kqueue_close(fd))
 		return 0;
-	}
+
+	// Forget BPF device state first, so that a descriptor number reused by
+	// another thread right after the close is not taken for the device.
+	bpf_device_close(fd);
+	nosigpipe_close(fd);
+	select_fd_closed(fd);
+	sockopt_extra_closed(fd);
+
+	// Drop libkqueue's registrations for this number before releasing it: once it is
+	// released, another thread can get the same number and register it with a kqueue.
+#ifndef VARIANT_DYLD
+	xsim_workqueue_closed_fd(fd);
+#else
+	kqueue_closed_fd(fd);
+#endif
 
 	xsim_pfroute_on_close(fd);
 	xsim_necp_on_close(fd);
@@ -58,12 +62,6 @@ long xsim_close_fd_bypass_user_guard(int fd)
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
-	else
-#ifndef VARIANT_DYLD
-		xsim_workqueue_closed_fd(fd);
-#else
-		kqueue_closed_fd(fd);
-#endif
 
 	return ret;
 }
@@ -87,6 +85,8 @@ long sys_close_nocancel(int fd)
 long __attribute__((visibility("default"))) close_internal(int fd)
 {
 	int ret;
+
+	nosigpipe_close(fd);
 
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)

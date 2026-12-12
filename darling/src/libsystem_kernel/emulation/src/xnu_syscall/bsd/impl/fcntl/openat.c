@@ -10,9 +10,12 @@
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/conversion/common_at.h>
+#include <darling/emulation/conversion/stat/common.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
 
 #include <darlingserver/rpc.h>
 
@@ -35,10 +38,57 @@ extern char* strcpy(char* dst, const char* src);
 long sys_openat(int fd, const char* filename, int flags, unsigned int mode)
 {
 	CANCELATION_POINT();
-	return sys_openat_nocancel(fd, filename, flags, mode);
+	return sys_openat_common(fd, filename, flags, mode, true);
 }
 
 long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int mode)
+{
+	return sys_openat_common(fd, filename, flags, mode, false);
+}
+
+static int host_file_stat(int fd, struct linux_stat* status)
+{
+#ifdef __NR_fstat64
+	return LINUX_SYSCALL(__NR_fstat64, fd, status);
+#else
+	return LINUX_SYSCALL(__NR_fstat, fd, status);
+#endif
+}
+
+long sys_openat_dprotected_np(int fd, const char* path, int flags, int protection_class,
+                              int dpflags, int mode, int authfd)
+{
+	if (!(dpflags & O_DP_AUTHENTICATE)) {
+		return sys_openat_nocancel(fd, path, flags, mode);
+	}
+	if ((flags & (O_CREAT | O_TRUNC)) || (flags & O_ACCMODE) != O_RDONLY) {
+		return -EINVAL;
+	}
+	struct linux_stat reference;
+	if (authfd != AUTH_OPEN_NOAUTHFD && host_file_stat(authfd, &reference) < 0) {
+		return -EBADF;
+	}
+
+	int file = sys_openat_nocancel(fd, path, flags, 0);
+	if (file < 0) {
+		return file;
+	}
+	struct linux_stat opened;
+	int result = host_file_stat(file, &opened);
+	if (result < 0) {
+		result = errno_linux_to_bsd(result);
+	} else if (authfd != AUTH_OPEN_NOAUTHFD && opened.st_dev != reference.st_dev) {
+		result = -EAUTH;
+	}
+	if (result < 0) {
+		LINUX_SYSCALL(__NR_close, file);
+		return result;
+	}
+	// Keep ordinary read-only opens working without a filesystem integrity backend.
+	return file;
+}
+
+long sys_openat_common(int fd, const char* filename, int flags, unsigned int mode, bool cancelable)
 {
 	int ret, linux_flags;
 	if (!filename)
@@ -67,11 +117,15 @@ long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int m
 		if (err > 0) {
 			ret = errno_linux_to_bsd(-err);
 		}
-		return ret;
+		return nofile_limit_check_new(ret);
 	}
 
 	struct vchroot_expand_args vc;
-	vc.flags = (flags & BSD_O_SYMLINK || flags & BSD_O_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
+	// O_EXCL together with O_CREAT never follows a final symbolic link: a dangling or live link
+	// makes the call fail with EEXIST (POSIX open(2)) instead of creating or opening its target.
+	// Resolving the link here would hide it from the kernel.
+	bool exclusive_create = (flags & BSD_O_CREAT) && (flags & BSD_O_EXCL);
+	vc.flags = (flags & BSD_O_SYMLINK || flags & BSD_O_NOFOLLOW || exclusive_create) ? 0 : VCHROOT_FOLLOW;
 	vc.dfd = atfd(fd);
 
 	strcpy(vc.path, filename);
@@ -79,6 +133,11 @@ long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int m
 	if (ret < 0) {
 		return errno_linux_to_bsd(ret);
 	}
+
+	// /dev/bpfN has no Linux counterpart; it is emulated on packet sockets.
+	int bpf_minor = bpf_device_minor(vc.path);
+	if (bpf_minor >= 0)
+		return bpf_device_open(bpf_minor, flags);
 
 	// XNU vfs_vnops.c:444,570 and vfs_subr.c:8358-8367: O_SYMLINK disables
 	// following a trailing symlink while opening non-symlinks (directories,
@@ -88,17 +147,17 @@ long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int m
 	// O_PATH|O_NOFOLLOW when openat fails with -LINUX_ELOOP on a trailing
 	// symlink (and neither O_NOFOLLOW nor O_DIRECTORY was requested).
 	if (flags & BSD_O_SYMLINK) {
-		ret = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path, linux_flags & ~LINUX_O_PATH, mode);
+		ret = LINUX_SYSCALL_C(cancelable, __NR_openat, vc.dfd, vc.path, linux_flags & ~LINUX_O_PATH, mode);
 		if (ret == -LINUX_ELOOP && !(flags & BSD_O_NOFOLLOW) && !(flags & BSD_O_DIRECTORY)) {
-			ret = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path, linux_flags, mode);
+			ret = LINUX_SYSCALL_C(cancelable, __NR_openat, vc.dfd, vc.path, linux_flags, mode);
 		}
 	} else {
-		ret = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path, linux_flags, mode);
+		ret = LINUX_SYSCALL_C(cancelable, __NR_openat, vc.dfd, vc.path, linux_flags, mode);
 	}
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 #ifndef VARIANT_DYLD
-	else if ((flags & BSD_O_CREAT) && (flags & BSD_O_EXCL)) {
+	else if (exclusive_create) {
 		extern unsigned int mach_task_self_;
 		extern long xsim_sys_geteuid(void);
 		extern long xsim_sys_getegid(void);
@@ -145,5 +204,5 @@ long sys_openat_nocancel(int fd, const char* filename, int flags, unsigned int m
 	}
 #endif
 
-	return ret;
+	return nofile_limit_check_new(ret);
 }

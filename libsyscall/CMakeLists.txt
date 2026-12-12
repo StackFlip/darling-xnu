@@ -47,6 +47,7 @@ set(LIBSYSCALL_MIGS
 	mach/thread_act
 	mach/vm_map
 	mach/mach_vm
+	mach/mach_eventlink
 )
 
 set(LIBSYSCALL_MIGS_INTERNAL
@@ -59,20 +60,23 @@ set(LIBSYSCALL_MIGS_INTERNAL
 set(syscall_mig_sources "")
 set(syscall_mig_sources_32 "")
 set(syscall_mig_sources_64 "")
+set(syscall_mig_sources_ppc "")
 set(syscall_mig_headers "")
 set(syscall_mig_internal_headers "")
 
+# These stubs are used by libdispatch while it initializes voucher support.
+# Like Apple's libsyscall build, generate them without voucher adoption hooks.
 add_definitions(-DLIBSYSCALL_INTERFACE=1)
 set(MIG_USER_HEADER_SUFFIX ".h")
 set(MIG_USER_SOURCE_SUFFIX "_unused_user.c")
 set(MIG_SERVER_HEADER_SUFFIX "_unused_server.h")
 set(MIG_SERVER_SOURCE_SUFFIX "_unused_server.c")
 foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS)
-	mig("${MIG_FILENAME}.defs")
+	mig("${MIG_FILENAME}.defs" -novouchers)
 	list(APPEND syscall_mig_headers "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}.h")
 endforeach()
 
-mig(mach/servers/netname.defs)
+mig(mach/servers/netname.defs -novouchers)
 list(APPEND syscall_mig_headers "${CMAKE_CURRENT_BINARY_DIR}/mach/servers/netname.h")
 
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/${DARLING_SDK_RELATIVE_PATH}/usr/include/servers")
@@ -92,6 +96,9 @@ endif()
 if (NOT MIG_MULTIARCH)
 	set(MIG_MULTIARCH i386 x86_64)
 endif()
+if (DARLING_PPC)
+	list(APPEND MIG_MULTIARCH ppc)
+endif ()
 set(MIG_USER_HEADER_SUFFIX "_unused_user.h")
 set(MIG_USER_SOURCE_SUFFIX)
 set(MIG_SERVER_HEADER_SUFFIX)
@@ -99,7 +106,7 @@ set(MIG_SERVER_SOURCE_SUFFIX)
 set(MIG_XTRACE_SUFFIX "_unused_xtrace1.c")
 set(MIG_NO_XTRACE)
 foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS)
-	mig("${MIG_FILENAME}.defs")
+	mig("${MIG_FILENAME}.defs" -novouchers)
 
 	if (APPLE_ARCH_32BIT)
 		list(APPEND syscall_mig_sources_32 "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-${APPLE_ARCH_32BIT}-User.c")
@@ -107,6 +114,9 @@ foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS)
 	if (APPLE_ARCH_64BIT)
 		list(APPEND syscall_mig_sources_64 "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-${APPLE_ARCH_64BIT}-User.c")
 	endif()
+	if (DARLING_PPC)
+		list(APPEND syscall_mig_sources_ppc "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-ppc-User.c")
+	endif ()
 
 	get_filename_component(MIG_HEADER_DIR ${MIG_FILENAME} DIRECTORY)
 
@@ -124,16 +134,37 @@ endif()
 if (APPLE_ARCH_64BIT)
 	list(APPEND syscall_mig_sources_64 "${CMAKE_CURRENT_BINARY_DIR}/mach/exc-${APPLE_ARCH_64BIT}-Server.c")
 endif()
+if (DARLING_PPC)
+	list(APPEND syscall_mig_sources_ppc "${CMAKE_CURRENT_BINARY_DIR}/mach/exc-ppc-Server.c")
+endif ()
 
-unset(MIG_MULTIARCH)
+# The libsyscall-internal MIG headers declare the stubs' vm_address_t and vm_size_t parameters with the
+# types of the architecture they were generated for (mach_vm_address_t and mach_vm_size_t on a 64-bit
+# slice, the 32-bit types on i386). One header generated for the primary slice only makes the hand-written
+# wrappers in mach/mach_vm.c call the i386 stubs with 64-bit arguments (vm_remap, vm_map). Each slice gets
+# its own header, <name>-<arch>-_internal.h, and <name>_internal.h picks the one of the slice being compiled.
+set(MIG_MULTIARCH ${DARLING_ARCHS})
+set(MIG_INTERNAL_ARCHS ${DARLING_ARCHS})
+if (DARLING_PPC)
+	list(APPEND MIG_MULTIARCH ppc)
+	list(APPEND MIG_INTERNAL_ARCHS ppc)
+endif ()
 set(MIG_USER_HEADER_SUFFIX "_internal.h")
 set(MIG_USER_SOURCE_SUFFIX "_unused_internal_user.c")
 set(MIG_SERVER_HEADER_SUFFIX "_unused_internal_server.h")
 set(MIG_SERVER_SOURCE_SUFFIX "_unused_internal_server.c")
 set(MIG_XTRACE_SUFFIX "_unused_xtrace2.c")
 foreach(MIG_FILENAME IN LISTS LIBSYSCALL_MIGS_INTERNAL)
-	mig("${MIG_FILENAME}.defs")
-	list(APPEND syscall_mig_internal_headers "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}_internal.h")
+	mig("${MIG_FILENAME}.defs" -novouchers)
+	set(MIG_INTERNAL_SELECTOR "")
+	set(MIG_INTERNAL_CONDITION "if")
+	foreach(MIG_ARCH IN LISTS MIG_INTERNAL_ARCHS)
+		list(APPEND syscall_mig_internal_headers "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}-${MIG_ARCH}-_internal.h")
+		string(APPEND MIG_INTERNAL_SELECTOR "#${MIG_INTERNAL_CONDITION} defined(__${MIG_ARCH}__)\n#include \"${MIG_FILENAME}-${MIG_ARCH}-_internal.h\"\n")
+		set(MIG_INTERNAL_CONDITION "elif")
+	endforeach()
+	string(APPEND MIG_INTERNAL_SELECTOR "#else\n#error \"no libsyscall-internal MIG header for this architecture\"\n#endif\n")
+	file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${MIG_FILENAME}_internal.h" CONTENT "${MIG_INTERNAL_SELECTOR}")
 
 	get_filename_component(MIG_HEADER_DIR ${MIG_FILENAME} DIRECTORY)
 
@@ -148,6 +179,10 @@ add_custom_target(libsyscall_generate_mig_headers
 	DEPENDS
 		${syscall_mig_headers}
 )
+
+if (DARLING_PPC)
+	add_custom_target(libsyscall_generate_mig_ppc_sources DEPENDS ${syscall_mig_sources_ppc})
+endif ()
 
 add_custom_target(libsyscall_generate_mig_internal_headers
 	DEPENDS
@@ -183,14 +218,35 @@ set(syscall_dynamic_sources
 	wrappers/_libc_funcptr.c
 	wrappers/_libkernel_init.c)
 
-# select-pre1050 conflicts with select-cancel on ARM64 (duplicate symbols);
-# pre-1050 legacy wrappers are only needed for i386/x86_64 compatibility
-if (NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
-	set(syscall_select_pre1050_source wrappers/legacy/select-pre1050.c)
-endif()
+
+# The dynamic library uses the folded filesystem wrappers. Static dyld
+# forwards to these raw syscall stubs through dyld_originals.c.
+foreach(name IN ITEMS mkfifoat mknodat)
+	set_source_files_properties(bsdsyscalls/_${name}.S PROPERTIES
+		COMPILE_DEFINITIONS "_${name}=_xsim_original_${name}")
+endforeach()
+
+# The public mach_msg2_internal belongs to the XSim vector and auxiliary transport.
+set_source_files_properties(mach/mach_msg.c PROPERTIES
+	COMPILE_DEFINITIONS "mach_msg2_internal=xsim_original_mach_msg2_internal")
+
+# Keep the upstream wrappers and MIG clients private to the original path.
+# XSim's eventlink.c owns the public entry points in both library variants.
+foreach(operation IN ITEMS signal wait_until signal_wait_until)
+	set_property(SOURCE mach/mach_eventlink.c APPEND PROPERTY COMPILE_DEFINITIONS
+		"mach_eventlink_${operation}=xsim_original_mach_eventlink_${operation}")
+endforeach()
+foreach(arch IN ITEMS ${APPLE_ARCH_32BIT} ${APPLE_ARCH_64BIT})
+	set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/mach/vm_map-${arch}-User.c" PROPERTIES
+		COMPILE_DEFINITIONS "mach_make_memory_entry_64=xsim_original_mach_make_memory_entry_64")
+	foreach(operation IN ITEMS create destroy associate disassociate)
+		set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/mach/mach_eventlink-${arch}-User.c"
+			APPEND PROPERTY COMPILE_DEFINITIONS
+			"mach_eventlink_${operation}=xsim_original_mach_eventlink_${operation}")
+	endforeach()
+endforeach()
 
 set(syscall_sources
-	mach/mach_traps.S
 
 	os/alloc_once.c
 	os/log_data.c
@@ -237,7 +293,9 @@ set(syscall_sources
 	wrappers/setpriority.c
 	wrappers/sfi.c
 	# wrappers/sigsuspend-base.c
+	wrappers/skywalk/channel_attributes.c
 	wrappers/stackshot.c
+	wrappers/statfs_ext.c
 	wrappers/system-version-compat.c
 	wrappers/system-version-compat-support.c
 	wrappers/terminate_with_reason.c
@@ -260,7 +318,6 @@ set(syscall_sources
 	wrappers/cancelable/sigsuspend-cancel.c
 
 	${syscall_legacy_sources}
-	${syscall_select_pre1050_source}
 
 	wrappers/libproc/libproc.c
 	wrappers/libproc/proc_listpidspath.c
@@ -297,6 +354,7 @@ set(syscall_sources
 	mach/host.c
 	mach/mach_error.c
 	mach/mach_error_string.c
+	mach/mach_eventlink.c
 	${CURRENT_SOURCE_DIR_NO_SYMLINKS}/../darling/src/libsystem_kernel/emulation/xsim/eventlink.c
 	${CURRENT_SOURCE_DIR_NO_SYMLINKS}/../darling/src/libsystem_kernel/emulation/xsim/work_interval.c
 	mach/mach_init.c
@@ -427,13 +485,13 @@ set(syscall_sources
 	bsdsyscalls/_getdirentriesattr.S
 	bsdsyscalls/_getdirentries.S
 	bsdsyscalls/_getdtablesize.S
-	bsdsyscalls/_getegid.S
+	bsdsyscalls/___getegid.S
 	bsdsyscalls/_getentropy.S
-	bsdsyscalls/_geteuid.S
+	bsdsyscalls/___geteuid.S
 	bsdsyscalls/_getfh.S
 	bsdsyscalls/_getfsstat64.S
 	bsdsyscalls/_getfsstat.S
-	bsdsyscalls/_getgid.S
+	bsdsyscalls/___getgid.S
 	bsdsyscalls/_getgroups.S
 	bsdsyscalls/___gethostuuid.S
 	bsdsyscalls/_getitimer.S
@@ -452,7 +510,7 @@ set(syscall_sources
 	bsdsyscalls/_getsockopt.S
 	bsdsyscalls/___gettid.S
 	bsdsyscalls/___gettimeofday.S
-	bsdsyscalls/_getuid.S
+	bsdsyscalls/___getuid.S
 	bsdsyscalls/___getwgroups.S
 	bsdsyscalls/_getxattr.S
 	bsdsyscalls/_grab_pgo_data.S
@@ -523,6 +581,8 @@ set(syscall_sources
 	bsdsyscalls/_mkdir.S
 	bsdsyscalls/___mkfifo_extended.S
 	bsdsyscalls/_mkfifo.S
+	bsdsyscalls/_mkfifoat.S
+	bsdsyscalls/_mknodat.S
 	bsdsyscalls/_mknod.S
 	bsdsyscalls/_mlockall.S
 	bsdsyscalls/_mlock.S
@@ -559,6 +619,7 @@ set(syscall_sources
 	bsdsyscalls/___openat.S
 	bsdsyscalls/_openbyid_np.S
 	bsdsyscalls/___open_dprotected_np.S
+	bsdsyscalls/___openat_dprotected_np.S
 	bsdsyscalls/___open_extended.S
 	bsdsyscalls/___open_nocancel.S
 	bsdsyscalls/___open.S
@@ -754,15 +815,64 @@ set(syscall_sources
 	bsdsyscalls/_writev.S
 )
 
+# The ppc slice of libsystem_kernel (opt-in, see cmake/darling_ppc.cmake) takes the BSD system call
+# stubs and the wrappers that need no MIG interface (the MIG interfaces and the Mach traps have no
+# ppc version yet), and is compiled with GCC, so the flags are handed up as options.
+if (DARLING_PPC)
+	set(libsyscall_ppc_sources ${syscall_sources})
+	list(FILTER libsyscall_ppc_sources INCLUDE REGEX "^(bsdsyscalls/[^/]*\\.S|mach/[^/]*\\.[cS]|wrappers/[^/]*\\.c|wrappers/unix03/[^/]*\\.c|wrappers/legacy/select\\.c|wrappers/cancelable/(open|sigsuspend|sigsuspend-cancel|pselect-darwinext|pselect-darwinext-cancel)\\.c|wrappers/(spawn|libproc|string)/[^/]*\\.c|os/[^/]*\\.c|custom/(errno|dummy)\\.c)$")
+	list(REMOVE_DUPLICATES libsyscall_ppc_sources)
+	# Not ported to ppc yet: the stubs that need a ppc implementation of the commpage (time) and the kdebug trace
+	list(REMOVE_ITEM libsyscall_ppc_sources
+		bsdsyscalls/___kdebug_trace_string.S
+		bsdsyscalls/___ptrace.S
+		bsdsyscalls/custom.S
+		wrappers/__commpage_gettimeofday.c
+		wrappers/kdebug_trace.c
+		wrappers/mach_approximate_time.c
+		wrappers/mach_boottime.c
+		wrappers/mach_continuous_time.c
+		wrappers/thread_register_state.c)
+	set(libsyscall_ppc_abs_sources "")
+	foreach (source IN LISTS libsyscall_ppc_sources)
+		get_filename_component(source_path "${source}" ABSOLUTE)
+		list(APPEND libsyscall_ppc_abs_sources "${source_path}")
+	endforeach ()
+	list(APPEND libsyscall_ppc_abs_sources ${syscall_mig_sources_ppc})
+	set(libsyscall_ppc_sources "${libsyscall_ppc_abs_sources}" PARENT_SCOPE)
+	# What only the dylib has, as libsyscall_dynamic in the other slices: the libc function table and the start up
+	set(libsyscall_ppc_dynamic_sources "")
+	foreach (source IN LISTS syscall_dynamic_sources)
+		list(APPEND libsyscall_ppc_dynamic_sources "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+	endforeach ()
+	set(libsyscall_ppc_dynamic_sources "${libsyscall_ppc_dynamic_sources}" PARENT_SCOPE)
+	set(libsyscall_ppc_options
+		-D__DARWIN_UNIX03 -DPRIVATE=1 -D__DARWIN_C_LEVEL=20150101 "-D__XNU_PRIVATE_EXTERN="
+		-DIOKIT_ALL_IPC=1 -DIOKIT=1
+		# the MIG stubs convert the data of messages in the other byte order (cmake/mig.cmake generates them with -n)
+		-D__NDR_convert__=1
+		-include "${CMAKE_CURRENT_SOURCE_DIR}/nolegacy.h"
+		-I${CURRENT_SOURCE_DIR_NO_SYMLINKS}/../osfmk -I${CMAKE_CURRENT_BINARY_DIR}
+		-I${CMAKE_BINARY_DIR}/src/external/darlingserver/include
+		-I${CMAKE_SOURCE_DIR}/src/external/darlingserver/include
+		-fno-stack-protector)
+	set(libsyscall_ppc_options "${libsyscall_ppc_options}" PARENT_SCOPE)
+	# Searched before the SDK, as in the other slices (include_directories(BEFORE) above): libsyscall has headers of
+	# its own with the names of SDK ones (mach/mach.h, string.h, strings.h)
+	set(libsyscall_ppc_include_directories
+		${CMAKE_CURRENT_SOURCE_DIR}/wrappers ${CMAKE_CURRENT_SOURCE_DIR}/mach
+		${CMAKE_CURRENT_SOURCE_DIR}/os ${CMAKE_CURRENT_SOURCE_DIR}/wrappers/libproc
+		${CMAKE_CURRENT_SOURCE_DIR}/wrappers/spawn ${CMAKE_CURRENT_SOURCE_DIR}/wrappers/string)
+	set(libsyscall_ppc_include_directories "${libsyscall_ppc_include_directories}" PARENT_SCOPE)
+endif ()
+
 set_source_files_properties(${syscall_legacy_sources} PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE -U__DARWIN_UNIX03 -D__DARWIN_UNIX03=0 -U__DARWIN_C_LEVEL")
-if (syscall_select_pre1050_source)
-	set_source_files_properties(wrappers/legacy/select-pre1050.c PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE -DSYSCALL_PRE1050")
-endif()
+set_source_files_properties(wrappers/legacy/select-pre1050.c PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE -DSYSCALL_PRE1050")
 set_source_files_properties(wrappers/cancelable/select-cancel.c PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE")
 set_source_files_properties(wrappers/cancelable/select.c PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE")
 
 foreach (file IN ITEMS ${syscall_legacy_sources})
-	set_source_files_properties(${file} PROPERTIES COMPILE_FLAGS "${CMAKE_C_FLAGS} -U_DARWIN_C_SOURCE -U_POSIX_C_SOURCE -U__DARWIN_UNIX03 -D__DARWIN_UNIX03=0  -U__DARWIN_C_LEVEL")
+	set_source_files_properties(${file} PROPERTIES COMPILE_FLAGS "-U_DARWIN_C_SOURCE -U_POSIX_C_SOURCE -U__DARWIN_UNIX03 -D__DARWIN_UNIX03=0  -U__DARWIN_C_LEVEL")
 endforeach(file)
 
 add_compile_options(
@@ -774,6 +884,7 @@ add_compile_options(
 	-momit-leaf-frame-pointer
 )
 
+# The MIG interfaces of the 32-bit and of the 64-bit slices
 if (BUILD_TARGET_32BIT)
 	add_darling_object_library(libsyscall_32 32BIT_ONLY ${syscall_mig_sources_32})
 	add_dependencies(libsyscall_32
@@ -796,6 +907,20 @@ add_dependencies(libsyscall
 	libsyscall_generate_mig_internal_headers
 )
 
+# The pre-10.5 select() variant exists on the Intel slices only: arm64 has no pre-10.5 variants, and
+# there it would define the plain names select-cancel.c defines (libsyscall_pre1050_objects is empty
+# without an Intel slice)
+darling_archs(syscall_intel_archs FAMILY x86)
+set(libsyscall_pre1050_objects "" PARENT_SCOPE)
+if (syscall_intel_archs)
+	add_darling_object_library(libsyscall_pre1050 ARCHS ${syscall_intel_archs} SOURCES wrappers/legacy/select-pre1050.c)
+	add_dependencies(libsyscall_pre1050
+		libsyscall_generate_mig_headers
+		libsyscall_generate_mig_internal_headers
+	)
+	set(libsyscall_pre1050_objects $<TARGET_OBJECTS:libsyscall_pre1050> PARENT_SCOPE)
+endif()
+
 add_darling_object_library(libsyscall_dynamic ${syscall_dynamic_sources})
 add_dependencies(libsyscall_dynamic
 	libsyscall_generate_mig_headers
@@ -813,13 +938,3 @@ make_fat(libsyscall_dynamic)
 #add_darling_object_library(libsyscall_legacy_extra wrappers/legacy/select.c)
 #set_target_properties(libsyscall_legacy_extra PROPERTIES COMPILE_FLAGS
 #	"${CMAKE_C_FLAGS} -U_DARWIN_C_SOURCE -U_POSIX_C_SOURCE -U__DARWIN_UNIX03 -D__DARWIN_UNIX03=0 -U__DARWIN_C_LEVEL")
-
-
-
-
-if (APPLE_ARCH_64BIT)
-	set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/mach/vm_map-${APPLE_ARCH_64BIT}-User.c PROPERTIES COMPILE_DEFINITIONS "mach_make_memory_entry_64=xsim_original_mach_make_memory_entry_64")
-endif()
-if (APPLE_ARCH_32BIT)
-	set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/mach/vm_map-${APPLE_ARCH_32BIT}-User.c PROPERTIES COMPILE_DEFINITIONS "mach_make_memory_entry_64=xsim_original_mach_make_memory_entry_64")
-endif()

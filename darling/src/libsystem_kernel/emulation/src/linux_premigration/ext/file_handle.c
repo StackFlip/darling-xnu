@@ -45,6 +45,8 @@ int sys_name_to_handle(const char* name, RefData* ref, int follow)
 	vc.flags = follow ? VCHROOT_FOLLOW : 0;
 	vc.dfd = get_perthread_wd();
 
+	if (strlen(name) >= sizeof(vc.path))
+		return -ENAMETOOLONG;
 	strcpy(vc.path, name);
 	ret = vchroot_expand(&vc);
 	if (ret < 0)

@@ -1,4 +1,5 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/process/execve.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/execve_classic.h>
 
 #include <stdint.h>
 #include <stddef.h>
@@ -9,6 +10,7 @@
 #include <mach-o/fat.h>
 
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/linux_abi.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -23,6 +25,9 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/host_platform.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/binpref.h>
 
 #include <darlingserver/rpc.h>
 
@@ -38,13 +43,139 @@ static inline bool istext(char c)
 	return c >= 0x20 && c < 0x7F;
 }
 
+static bool env_has_name(const char* entry, const char* name)
+{
+	size_t i = 0;
+	for (; name[i]; i++)
+		if (entry[i] != name[i])
+			return false;
+	return entry[i] == '=';
+}
+
+static const char* env_value(const char** envp, const char* name)
+{
+	if (!envp)
+		return NULL;
+	for (int i = 0; envp[i]; i++)
+	{
+		if (env_has_name(envp[i], name))
+			return envp[i] + strlen(name) + 1;
+	}
+	return NULL;
+}
+
+static bool env_append(char* out, size_t size, size_t* pos, const char* text, size_t length)
+{
+	if (length >= size - *pos)
+		return false;
+	memcpy(out + *pos, text, length);
+	*pos += length;
+	out[*pos] = '\0';
+	return true;
+}
+
+// Android only (host_platform_is_android()); on any other host this does
+// nothing and the environment is passed on unchanged.
+//
+// A Darwin program started on Android has to be able to load the host
+// libraries mldr opens. They sit in the directory of mldr (an application's
+// native library directory) and in the library directory of the Termux-style
+// prefix, which the environment names with TERMUX_PREFIX or PREFIX (or which
+// lies next to HOME). mldr keeps the LD_LIBRARY_PATH of Darwin programs, so
+// it is set in the environment of the program that is being started. The
+// value the program was given is kept after ours.
+//
+// Fills out with "LD_LIBRARY_PATH=..." and returns 1, or returns 0 when there
+// is nothing to add.
+static int android_ld_library_path(char* out, size_t size, const char* mldr_path, const char** envp)
+{
+	static const char variable[] = "LD_LIBRARY_PATH=";
+	size_t pos = 0;
+	size_t mldr_dir_length = 0;
+	bool have_entry = false;
+
+	if (!host_platform_is_android())
+		return 0;
+
+	for (size_t i = 0; mldr_path[i]; i++)
+		if (mldr_path[i] == '/')
+			mldr_dir_length = i;
+
+	out[0] = '\0';
+	if (!env_append(out, size, &pos, variable, sizeof(variable) - 1))
+		return 0;
+
+	if (mldr_dir_length > 0)
+	{
+		if (!env_append(out, size, &pos, mldr_path, mldr_dir_length))
+			return 0;
+		have_entry = true;
+	}
+
+	const char* prefix = env_value(envp, "TERMUX_PREFIX");
+	if (!prefix || !prefix[0])
+		prefix = env_value(envp, "PREFIX");
+
+	char lib[4096];
+	size_t lib_length = 0;
+	lib[0] = '\0';
+	if (prefix && prefix[0])
+	{
+		if (!env_append(lib, sizeof(lib), &lib_length, prefix, strlen(prefix)) ||
+				!env_append(lib, sizeof(lib), &lib_length, "/lib", 4))
+			lib[0] = '\0';
+	}
+	else
+	{
+		const char* home = env_value(envp, "HOME");
+		if (home && home[0])
+		{
+			if (!env_append(lib, sizeof(lib), &lib_length, home, strlen(home)) ||
+					!env_append(lib, sizeof(lib), &lib_length, "/../usr/lib", 11))
+				lib[0] = '\0';
+		}
+	}
+
+	if (lib[0] && LINUX_SYSCALL(__NR_faccessat, LINUX_AT_FDCWD, lib, 0, 0) == 0)
+	{
+		if ((have_entry && !env_append(out, size, &pos, ":", 1)) ||
+				!env_append(out, size, &pos, lib, lib_length))
+			return 0;
+		have_entry = true;
+	}
+
+	if (!have_entry)
+		return 0;
+
+	const char* existing = env_value(envp, "LD_LIBRARY_PATH");
+	if (existing && existing[0])
+	{
+		if (!env_append(out, size, &pos, ":", 1) || !env_append(out, size, &pos, existing, strlen(existing)))
+			return 0;
+	}
+	return 1;
+}
+
 long __attribute__((visibility("default"))) sys_execve(const char* fname, const char** argvp, const char** envp)
 {
 	int ret;
+	static const char* empty_envp[] = { NULL };
+
+	// a null environment pointer means an empty environment (Linux accepts it
+	// too), and the code below walks the array
+	if (envp == NULL)
+		envp = empty_envp;
+
 	struct vchroot_expand_args vc;
 	char mldr_path[4096];
 	uint64_t mldr_path_length;
 	const char* path_to_exec = vc.path;
+	// referenced from the new environment until the execve below, so they
+	// must not be scoped to the block that fills them in
+	char mldr_lifetime_pipe_env[32] = { '\0' };
+	char mldr_nofile_env[48] = { '\0' };
+	char android_ld_env[3 * 4096] = { '\0' };
+	char mldr_bprefs_env[64] = { '\0' };
 
 	ret = dserver_rpc_mldr_path(mldr_path, sizeof(mldr_path), &mldr_path_length);
 	if (ret < 0) {
@@ -62,24 +193,64 @@ long __attribute__((visibility("default"))) sys_execve(const char* fname, const 
 		return errno_linux_to_bsd(ret);
 
 	char shebang[256];
-	int fd = sys_open(fname, BSD_O_RDONLY, 0);
+	int fd = sys_open_nocancel(fname, BSD_O_RDONLY, 0);
 	if (fd < 0)
 		return fd;
 
-	ret = sys_read(fd, shebang, sizeof(shebang));
+	ret = sys_read_nocancel(fd, shebang, sizeof(shebang));
 	if (ret < 0)
 		return ret;
 
-	close_internal(fd);
-
 	bool is_script = false;
 	bool is_macho = false;
+	bool is_classic = false;
+	struct vchroot_expand_args launcher;
+	const char* classic_argvp[3]; // referenced until the execve below
 
-	if (ret < 4) {
+	if (ret >= 4) {
+		uint32_t head_magic = *(uint32_t*)shebang;
+		is_macho = head_magic == MH_MAGIC || head_magic == MH_CIGAM || head_magic == MH_MAGIC_64 || head_magic == MH_CIGAM_64 || head_magic == FAT_MAGIC || head_magic == FAT_CIGAM;
+	}
+
+	// DARLING EXTENSION (not macOS behaviour): a classic Mac OS application (a PEF container, or a file whose
+	// resource fork has the code of a PowerPC or 68k application) is started through LaunchCFMApp, which is
+	// what LaunchServices does on macOS, where exec of such a file fails. Only a file that is neither Mach-O,
+	// fat nor a "#!" script and that would not run otherwise (its data fork is empty, binary, or a PEF
+	// container whose tag happens to be text) is looked at. Without LaunchCFMApp (a build without PowerPC
+	// emulation) nothing changes: the file fails with ENOEXEC, or runs as a script, as before.
+	// Test: tests/ppc-cfm/check_exec_classic.sh
+	if (!is_macho && execve_classic_candidate((const uint8_t*) shebang, ret)) {
+		launcher.flags = VCHROOT_FOLLOW;
+		launcher.dfd = get_perthread_wd();
+		strcpy(launcher.path, EXECVE_CLASSIC_LAUNCHER);
+		int launcher_fd = vchroot_expand(&launcher) < 0 ? -1 : sys_open_nocancel(EXECVE_CLASSIC_LAUNCHER, BSD_O_RDONLY, 0);
+		if (launcher_fd >= 0) {
+			close_internal(launcher_fd);
+			is_classic = execve_classic_app(fd, vc.dfd, vc.path, fname, (const uint8_t*) shebang, ret) != 0;
+		}
+	}
+
+	close_internal(fd);
+
+	if (is_classic) {
+		// The launcher takes the application as its only argument (it exits with a usage error for more), and a classic
+		// application has no command line, so the arguments of the caller after argv[0] are not passed on. Its
+		// argv[0] stays the launcher's argv[0].
+		classic_argvp[0] = argvp[0] != NULL ? argvp[0] : fname;
+		classic_argvp[1] = fname;
+		classic_argvp[2] = NULL;
+		argvp = classic_argvp;
+
+		// from here on it is a Mach-O program, the launcher
+		strcpy(vc.path, launcher.path);
+		is_macho = true;
+	}
+
+	if (!is_classic && ret < 4) {
 		return -ENOEXEC;
 	}
 
-	//if (ret >= 4)
+	if (!is_classic)
 	{
 		is_script = shebang[0] == '#' && shebang[1] == '!';
 		if (!is_script)
@@ -92,66 +263,72 @@ long __attribute__((visibility("default"))) sys_execve(const char* fname, const 
 		}
 	}
 
-	uint32_t magic = *(uint32_t*)shebang;
-	is_macho = magic == MH_MAGIC || magic == MH_CIGAM || magic == MH_MAGIC_64 || magic == MH_CIGAM_64 || magic == FAT_MAGIC || magic == FAT_CIGAM;
 
 	if (is_script)
 	{
 		char *nl, *interp, *arg;
 		const char** modargvp;
-		int i, j, len = 0;
+		int i, j;
 
 		nl = memchr(shebang, '\n', ret);
 		if (!nl)
 			return -ENOEXEC;
 
 		*nl = '\0';
-		for (i = 2; isspace(shebang[i]); i++);
+		for (i = 2; isspace(shebang[i]); i++)
+			continue;
 
-			interp = &shebang[i];
+		interp = &shebang[i];
 
-			for (i = 0; !isspace(interp[i]) && interp[i]; i++);
+		for (i = 0; !isspace(interp[i]) && interp[i]; i++)
+			continue;
 
-			if (interp[i] == '\0')
-				arg = NULL;
-			else
-				arg = &interp[i];
+		if (interp[i] == '\0')
+			arg = NULL;
+		else
+			arg = &interp[i];
 
-			if (arg != NULL)
-			{
-				*arg = '\0'; // terminate interp
+		if (arg != NULL)
+		{
+			*arg = '\0'; // terminate interp
+			arg++;
+			while (isspace(*arg) && *arg)
 				arg++;
-				while (isspace(*arg) && *arg)
-					arg++;
-				if (*arg == '\0')
-					arg = NULL; // no argument, just whitespace
-			}
+			if (*arg == '\0')
+				arg = NULL; // no argument, just whitespace
+		}
 
-			// Count original arguments
-			while (argvp[len++]);
+		// Count original arguments
+		int orig_argc = 0;
+		while (argvp[orig_argc])
+			orig_argc++;
 
-			// Allocate a new argvp
-			modargvp = (const char**) __builtin_alloca(sizeof(void*) * (len+3));
+		// Allocate a new argvp: mldr_path, interp (vc.path), [arg], fname,
+		// argvp[1..orig_argc-1], NULL. That is at most orig_argc + 4 entries,
+		// or 5 when the caller passed an empty argv.
+		modargvp = (const char**) __builtin_alloca(sizeof(void*) * (orig_argc + 5));
 
-			i = 0;
-			modargvp[i++] = mldr_path;
-			modargvp[i++] = vc.path; // expanded later
-			if (arg != NULL)
-				modargvp[i++] = arg;
-			modargvp[i] = fname;
+		i = 0;
+		modargvp[i++] = mldr_path;
+		modargvp[i++] = vc.path; // expanded later
+		if (arg != NULL)
+			modargvp[i++] = arg;
+		modargvp[i++] = fname;
 
-			// Append original arguments
-			for (j = 1; j < len+1; j++)
-				modargvp[i+j] = argvp[j];
+		// Append original arguments (skipping argvp[0])
+		for (j = 1; j < orig_argc; j++)
+			modargvp[i++] = argvp[j];
+		modargvp[i++] = NULL;
 
-			argvp = modargvp;
-			strcpy(vc.path, interp);
+		argvp = modargvp;
+		vc.flags = 0;
+		strcpy(vc.path, interp);
 
-			ret = vchroot_expand(&vc);
-			if (ret < 0)
-				return ret;
+		ret = vchroot_expand(&vc);
+		if (ret < 0)
+			return errno_linux_to_bsd(ret);
 
-			path_to_exec = mldr_path;
+		path_to_exec = mldr_path;
 	} else if (is_macho) {
 		const char** modargvp;
 		char *buf;
@@ -186,27 +363,56 @@ long __attribute__((visibility("default"))) sys_execve(const char* fname, const 
 		struct linux_sockaddr_un* server_socket_address = dserver_rpc_hooks_get_server_address();
 		const char* server_socket_path = server_socket_address->sun_path;
 
-		char mldr_lifetime_pipe_env[32] = { '\0' };
 		__simple_snprintf(mldr_lifetime_pipe_env, sizeof(mldr_lifetime_pipe_env) - 1, "__mldr_lifetime_pipe=%d", __dserver_get_process_lifetime_pipe());
 
-		// count original env vars
-		while (envp[len++]);
+		// RLIMIT_NOFILE survives execve; mldr hands it to the new image
+		int have_nofile_env = nofile_limit_exec_env(mldr_nofile_env, sizeof(mldr_nofile_env) - 1);
 
-		const int new_env_count = 2;
+		int add_android_ld = android_ld_library_path(android_ld_env, sizeof(android_ld_env), mldr_path, envp);
 
-		// allocate a new envp and env0, env1
-		modenvp = (const char**)__builtin_alloca(sizeof(void*) * (len + new_env_count));
+		// A caller that gave no architecture preferences of its own (posix_spawn does, and then the entry is
+		// there already) starts the program with the exec affinity of this process
+		cpu_type_t affinity_prefs[BINPREF_COUNT];
+		int add_bprefs = env_value(envp, "__mldr_bprefs") == NULL && exec_affinity_prefs(affinity_prefs);
+		if (add_bprefs)
+			__simple_snprintf(mldr_bprefs_env, sizeof(mldr_bprefs_env) - 1, "__mldr_bprefs=%x,%x,%x,%x",
+				affinity_prefs[0], affinity_prefs[1], affinity_prefs[2], affinity_prefs[3]);
+
+		// count original env vars (handling NULL envp safely)
+		if (envp) {
+			while (envp[len]) len++;
+		}
+
+		const int new_env_count = (have_nofile_env ? 3 : 2) + add_android_ld + add_bprefs;
+
+		// allocate a new envp and env0, env1 (+1 for trailing NULL)
+		modenvp = (const char**)__builtin_alloca(sizeof(void*) * (len + new_env_count + 1));
 		buf = __builtin_alloca(strlen(server_socket_path) + sizeof("__mldr_sockpath="));
 
 		// set up the new env0
 		strcpy(buf, "__mldr_sockpath=");
 		strcat(buf, server_socket_path);
-		modenvp[0] = buf;
-		modenvp[1] = mldr_lifetime_pipe_env;
+		int env_idx = 0;
+		modenvp[env_idx++] = buf;
+		modenvp[env_idx++] = mldr_lifetime_pipe_env;
+		if (add_android_ld)
+			modenvp[env_idx++] = android_ld_env;
+		if (have_nofile_env)
+			modenvp[env_idx++] = mldr_nofile_env;
+		if (add_bprefs)
+			modenvp[env_idx++] = mldr_bprefs_env;
 
 		// append original env vars
-		for (int i = new_env_count; i < len + new_env_count; i++)
-			modenvp[i] = envp[i-new_env_count];
+		if (envp) {
+			for (int i = 0; i < len; i++)
+			{
+				// replaced by the entry that android_ld_library_path built from it
+				if (add_android_ld && env_has_name(envp[i], "LD_LIBRARY_PATH"))
+					continue;
+				modenvp[env_idx++] = envp[i];
+			}
+		}
+		modenvp[env_idx] = NULL;
 
 		envp = modenvp;
 	}
@@ -217,6 +423,7 @@ long __attribute__((visibility("default"))) sys_execve(const char* fname, const 
 	linux_sigset_t set;
 	set = (1ull << (SIGNAL_SIGEXC_SUSPEND-1));
 	set |= (1ull << (SIGNAL_S2C-1));
+	set |= (1ull << (SIGNAL_RESTARTABLE_SYNC-1));
 
 	// darlingserver needs to know whether the execve completes successfully or not.
 	// since pidfds don't notify on execve, we have to use a pipe with close-on-exec
@@ -241,8 +448,41 @@ long __attribute__((visibility("default"))) sys_execve(const char* fname, const 
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* LINUX_SIG_BLOCK */,
 			&set, NULL, sizeof(linux_sigset_t));
 
+	// mldr takes over the lifetime pipe named in __mldr_lifetime_pipe, so it
+	// must survive the execve even if the program marked every descriptor
+	// close-on-exec before exec'ing (APT does, for its download methods).
+	if (is_script || is_macho) {
+		int lifetime_pipe = __dserver_get_process_lifetime_pipe();
+		if (lifetime_pipe >= 0)
+			LINUX_SYSCALL(__NR_fcntl, lifetime_pipe, 2 /* F_SETFD */, 0);
+	}
+
 	// let xtrace inject itself into the execve, if necessary
 	_xtrace_execve_inject(&envp);
+
+#ifdef LINUX_ABI_GUEST_BIG_ENDIAN
+	// The kernel reads the argument and environment vectors, arrays of pointers: it gets little-endian copies
+	if (argvp != NULL)
+	{
+		int count = 0;
+		while (argvp[count])
+			count++;
+		const char** copy = (const char**) __builtin_alloca(sizeof(void*) * (count + 1));
+		memcpy(copy, argvp, sizeof(void*) * (count + 1));
+		linux_le32_array(copy, count + 1);
+		argvp = copy;
+	}
+	if (envp != NULL)
+	{
+		int count = 0;
+		while (envp[count])
+			count++;
+		const char** copy = (const char**) __builtin_alloca(sizeof(void*) * (count + 1));
+		memcpy(copy, envp, sizeof(void*) * (count + 1));
+		linux_le32_array(copy, count + 1);
+		envp = copy;
+	}
+#endif
 
 	ret = LINUX_SYSCALL(__NR_execve, path_to_exec, argvp, envp);
 	if (ret < 0)

@@ -11,7 +11,21 @@ Lentry_hook:
 	movq	(%r10,%rax,8), %r10
 	test	%r10, %r10
 	jz		.no_sys
+	# pipe() returns its second descriptor in %rdx (set in sys_pipe)
+	cmpq	$42, %rax
+	je		.keep_rdx
 	# Re-push possible 7th and 8th arg
+	movq	24(%rsp), %r11
+	pushq	%r11
+	movq	24(%rsp), %r11
+	pushq	%r11
+	call	*%r10
+	addq	$16, %rsp
+	# XNU returns a second result in %rdx; it is zero for every syscall but
+	# pipe(), so don't leak the last argument register to the caller
+	xorl	%edx, %edx
+	jmp		.std_ret
+.keep_rdx:
 	movq	24(%rsp), %r11
 	pushq	%r11
 	movq	24(%rsp), %r11
@@ -37,22 +51,43 @@ __darling_bsd_syscall_exit:
 
 #elif defined(__i386__)
 
+#include <darling/emulation/xnu_syscall/bsd/bsd_syscall_table.h>
+
+// Darwin's i386 syscall entries preserve every register except %eax and %edx
+// (the result) - libplatform's setjmp relies on %ecx surviving ___sigaltstack -
+// so the table lookup uses %edx as scratch, %edx then holds the caller's stack
+// pointer, and %ecx is saved in the frame before the argument copy uses it.
 #define copy_arg(off) \
-	movl	8+off(%esp), %ecx ;\
-	movl	%ecx, -56+off(%esp)
+	movl	8+off(%edx), %ecx ;\
+	movl	%ecx, off(%esp)
 
 __darling_bsd_syscall:
 Lentry_hook:
 	.space 7, 0x90
 	calll	1f
 1:
-	popl	%ecx
+	popl	%edx
 2:
-	movl	L___bsd_syscall_table$non_lazy_ptr-1b(%ecx), %ecx
+	movl	L___bsd_syscall_table$non_lazy_ptr-1b(%edx), %edx
 	andl	$0xffff, %eax // Because there is some extra stuff in upper bytes we don't need
-	movl	(%ecx,%eax,4), %eax
-	test	%eax, %eax
+	// The masked number can be up to 65535: check it against the table size
+	// before the lookup, and keep it in %eax for .no_sys.
+	cmpl	$BSD_SYSCALL_TABLE_SIZE, %eax
+	jae		.no_sys
+	movl	(%edx,%eax,4), %edx
+	test	%edx, %edx
 	jz		.no_sys
+	movl	%edx, %eax
+	// The handlers are compiled C and expect the i386 ABI's 16-byte stack
+	// alignment at the call (SSE moves to stack objects fault otherwise).
+	// The alignment at our entry depends on the caller: syscall() enters
+	// with a different parity than the fixed-argument stubs. So align
+	// explicitly: %edx is the original stack pointer, kept in the frame.
+	movl	%esp, %edx
+	subl	$72, %esp
+	andl	$-16, %esp
+	movl	%ecx, 56(%esp)
+	movl	%edx, 60(%esp)
 	// Copy arguments
 	copy_arg(0)
 	copy_arg(4)
@@ -68,15 +103,15 @@ Lentry_hook:
 	copy_arg(44)
 	copy_arg(48)
 	copy_arg(52)
-	subl	$56, %esp
 	call	*%eax
-	addl	$56, %esp
+	movl	56(%esp), %ecx
+	movl	60(%esp), %esp
 .std_ret:
 Lexit_hook:
 	.space 7, 0x90
 	ret
 .no_sys:
-	pushl	%ecx
+	pushl	%eax // the syscall number
 	call	___unknown_syscall
 	addl	$4, %esp
 	jmp .std_ret
@@ -133,6 +168,16 @@ __darling_bsd_syscall_entry:
 	.quad Lentry_hook
 __darling_bsd_syscall_exit:
 	.quad Lexit_hook
+
+#elif defined(__ppc__)
+
+#include <darling/emulation/xnu_syscall/bsd/bsd_syscall_table.h>
+#include <darling/emulation/xnu_syscall/ppc_dispatch.h>
+
+__darling_bsd_syscall:
+	PPC_DISPATCH(___bsd_syscall_table, BSD_SYSCALL_TABLE_SIZE, ___unknown_syscall)
+
+	PPC_DISPATCH_TABLE_POINTER(___bsd_syscall_table)
 
 #else
 #	error Missing assembly

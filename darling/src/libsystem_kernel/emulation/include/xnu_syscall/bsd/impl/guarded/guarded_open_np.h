@@ -22,7 +22,7 @@ struct iovec;
 
 long sys_guarded_open_np(const char* filename, const uint64_t* guardid, unsigned int guardflags, int flags, unsigned int mode);
 long sys_guarded_open_dprotected_np(const char* filename, const uint64_t* guardid, unsigned int guardflags, int flags, int dpclass, int dpflags, unsigned int mode);
-long sys_change_fdguard_np(int fd, const uint64_t* guard, unsigned int guardflags, const uint64_t* nguard, unsigned int nguardflags, int* fdflagsp);
+long xsim_change_fdguard_np(int fd, const uint64_t* guard, unsigned int guardflags, const uint64_t* nguard, unsigned int nguardflags, int* fdflagsp);
 long sys_guarded_write_np(int fd, const uint64_t* guard, const void* cbuf, unsigned long nbyte);
 long sys_guarded_pwrite_np(int fd, const uint64_t* guard, const void* buf, unsigned long nbyte, long long offset);
 long sys_guarded_writev_np(int fd, const uint64_t* guard, struct iovec* iovp, int iovcnt);

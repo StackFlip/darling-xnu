@@ -1,6 +1,8 @@
 #ifndef DARLING_CONVERSION_NETWORK_DUCT
 #define DARLING_CONVERSION_NETWORK_DUCT
 
+#define LINUX_SOCK_DGRAM 2
+
 #define LINUX_PF_LOCAL	1
 #define LINUX_PF_INET	2
 #define LINUX_PF_IPX	4
@@ -42,6 +44,7 @@
 #define BSD_MSG_HAVEMORE    0x2000
 #define BSD_MSG_RCVMORE     0x4000
 #define BSD_MSG_NEEDSA      0x10000
+#define BSD_MSG_NOSIGNAL    0x80000
 
 int sfamily_linux_to_bsd(int family);
 int sfamily_bsd_to_linux(int family);

@@ -6,7 +6,7 @@
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 
 VISIBLE // made visible for xtrace
-long sys_thread_selfid(void)
+long long sys_thread_selfid(void)
 {
 	int ret;
 

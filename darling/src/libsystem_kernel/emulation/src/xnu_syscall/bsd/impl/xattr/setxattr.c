@@ -1,35 +1,32 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/setxattr.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/xattr/xattr_utils.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
 
-#define XSIM_XATTR_NEEDS_VCHROOT 1
-#include "xattr_user.h"
+#include <darling/emulation/common/base.h>
+#include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/linux_premigration/vchroot_expand.h>
+#include <darling/emulation/common/bsdthread/per_thread_wd.h>
 
 long sys_setxattr(const char* path, const char* name, const void* value,
 		unsigned long size, unsigned int pos, int options)
 {
 	int ret;
-	int flags;
-	char prefixed[XSIM_XATTR_NAME_BUF];
 	struct vchroot_expand_args vc;
+	struct xattr_target target;
 
-	if (pos != 0)
-		return -ERANGE;
+	vc.flags = (options & DARWIN_XATTR_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
+	vc.dfd = get_perthread_wd();
 
-	ret = xsim_xattr_prefix_name(name, prefixed, sizeof(prefixed));
-	if (ret < 0)
-		return ret;
-
-	ret = xsim_xattr_expand_path(path, options, &vc);
-	if (ret < 0)
-		return ret;
-
-	flags = xsim_xattr_linux_flags(options);
-	if (options & XATTR_NOFOLLOW)
-		ret = LINUX_SYSCALL(__NR_lsetxattr, vc.path, prefixed, value, size, flags);
-	else
-		ret = LINUX_SYSCALL(__NR_setxattr, vc.path, prefixed, value, size, flags);
+	__simple_snprintf(vc.path, sizeof(vc.path), "%s", path);
+	ret = vchroot_expand(&vc);
 
 	if (ret < 0)
-		return xsim_xattr_errno(ret);
+		return errno_linux_to_bsd(ret);
 
-	return ret;
+	target.fd = -1;
+	target.dfd = vc.dfd;
+	target.path = vc.path;
+	target.nofollow = (options & DARWIN_XATTR_NOFOLLOW) != 0;
+
+	return xattr_store_set(&target, name, value, size, pos, options);
 }

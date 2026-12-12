@@ -31,7 +31,10 @@
 
 #if defined (__i386__) || defined(__x86_64__)
 #include "mach/i386/_structs.h"
-#elif defined (__arm__) || defined (__arm64__)
+/* DARLING: also accept __aarch64__, the arm64 spelling of Linux compilers */
+#elif defined (__ppc__)
+#include "mach/ppc/_structs.h"
+#elif defined (__arm__) || defined (__arm64__) || defined (__aarch64__)
 #include "mach/arm/_structs.h"
 #else
 #error architecture not supported

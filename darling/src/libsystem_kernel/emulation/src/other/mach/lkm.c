@@ -1,4 +1,7 @@
 #include <darling/emulation/other/mach/lkm.h>
+#if defined(__aarch64__)
+#include <darling/emulation/linux_premigration/elfcalls_size.h>
+#endif
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -14,6 +17,7 @@
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/linux_premigration/ext/sys/linux_time.h>
 #include <darling/emulation/xnu_syscall/machdep/impl/tls.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 
 #include <elfcalls.h>
 
@@ -24,10 +28,13 @@ extern int sys_kill(int, int);
 extern int sys_getrlimit(int, struct rlimit*);
 extern int sys_dup2(int, int);
 extern int sys_fcntl(int, int, int);
-extern _libkernel_functions_t _libkernel_functions;
 
 VISIBLE
 struct elf_calls* _elfcalls;
+#if defined(__aarch64__)
+// Size of the loader's elf_calls table in bytes, 0 when the loader did not say.
+size_t _elfcalls_size;
+#endif
 
 static bool use_per_thread_driver_fd = false;
 
@@ -35,7 +42,28 @@ extern void _xtrace_postfork_child(void);
 
 void mach_driver_init(const char** applep)
 {
-#ifdef VARIANT_DYLD
+#if defined(__aarch64__)
+	// Both the static dyld copy and the dynamic kernel copy publish TSD. The
+	// latter must initialize this offset too, including on new guest threads.
+	if (applep != NULL) {
+		for (int i = 0; applep[i] != NULL; ++i) {
+			if (strncmp(applep[i], "darling_tsd_slot_offset=", 24) == 0) {
+				const char* end = NULL;
+				unsigned long offset = __simple_atoi16(applep[i] + 24, &end);
+				if (end && *end == '\0' && end != applep[i] + 24)
+					sys_thread_set_native_tsd_slot_offset(offset);
+			} else if (strncmp(applep[i], "darling_rseq_cpu_offset=", 24) == 0) {
+				const char* end = NULL;
+				unsigned long offset = __simple_atoi16(applep[i] + 24, &end);
+				if (end && *end == '\0' && end != applep[i] + 24)
+					sys_thread_set_rseq_cpu_id_offset(offset);
+			}
+		}
+	}
+#endif
+
+	// mldr supplies the interface in the Apple vector for both initializers.
+	// Apple libSystem does not register Darling's dyld callbacks.
 	if (applep != NULL)
 	{
 		int i;
@@ -45,23 +73,28 @@ void mach_driver_init(const char** applep)
 			{
 				uintptr_t table = (uintptr_t) __simple_atoi16(applep[i] + 10, NULL);
 				_elfcalls = (struct elf_calls*) table;
-			}
 #if defined(__aarch64__)
-            if (strncmp(applep[i], "darling_tsd_slot_offset=", 24) == 0) {
-                const char* end = NULL;
-                unsigned long offset = __simple_atoi16(applep[i] + 24, &end);
-                if (end && *end == '\0' && end != applep[i] + 24)
-                    sys_thread_set_native_tsd_slot_offset(offset);
-            }
+				_elfcalls_size = elfcalls_size_from_apple(applep);
+#endif
+			}
+		}
+	}
+#ifndef VARIANT_DYLD
+	// Retain the registered loader callback for native Darling libSystem.
+	void* (*p2)(void) = NULL;
+	if (!_elfcalls && _darling_libkernel_functions && _darling_libkernel_functions->dyld_func_lookup) {
+		_darling_libkernel_functions->dyld_func_lookup("__dyld_get_elfcalls", (void**)&p2);
+		if (p2) {
+			_elfcalls = p2();
+#if defined(__aarch64__)
+			size_t (*get_size)(void) = NULL;
+			_elfcalls_size = 0;
+			_darling_libkernel_functions->dyld_func_lookup("__dyld_get_elfcalls_size", (void**)&get_size);
+			if (_elfcalls && get_size)
+				_elfcalls_size = get_size();
 #endif
 		}
 	}
-#else
-	// ask for elfcalls already set up by dyld
-	void* (*p2)(void);
-	_libkernel_functions->dyld_func_lookup("__dyld_get_elfcalls", (void**)&p2);
-
-	_elfcalls = p2();
 
 #if defined(__aarch64__)
 	if (applep) {
@@ -70,8 +103,8 @@ void mach_driver_init(const char** applep)
 		// table; otherwise the main thread falls back to the shared zero TSD page, and libpthread
 		// adopts a pthread structure with thread_id 0 (breaking mutex ownership checks).
 		void* (*dyld_get_tsd_base)(void) = NULL;
-		if (_libkernel_functions && _libkernel_functions->dyld_func_lookup)
-			_libkernel_functions->dyld_func_lookup("__dyld_get_tsd_base", (void**)&dyld_get_tsd_base);
+		if (_darling_libkernel_functions && _darling_libkernel_functions->dyld_func_lookup)
+			_darling_libkernel_functions->dyld_func_lookup("__dyld_get_tsd_base", (void**)&dyld_get_tsd_base);
 		if (dyld_get_tsd_base && !sys_thread_has_tsd_base()) {
 			void* base = dyld_get_tsd_base();
 			if (base != NULL)
@@ -84,11 +117,11 @@ void mach_driver_init(const char** applep)
 		// this is not a fork; guard the main thread's RPC FD we get from mldr
 		// (in the child after a fork, sys_fork already takes care of this)
 		guard_entry_options_t options;
-		options.close = _elfcalls->dserver_close_socket;
+		options.close = _elfcalls ? _elfcalls->dserver_close_socket : NULL;
 		guard_table_add(__dserver_per_thread_socket(), guard_flag_prevent_close | guard_flag_close_on_fork, &options);
 		int lifetime_pipe = __dserver_get_process_lifetime_pipe();
 		if (lifetime_pipe != -1) {
-			options.close = _elfcalls->dserver_close_process_lifetime_pipe;
+			options.close = _elfcalls ? _elfcalls->dserver_close_process_lifetime_pipe : NULL;
 			guard_table_add(lifetime_pipe, guard_flag_prevent_close | guard_flag_close_on_fork, &options);
 		}
 	}
@@ -123,6 +156,10 @@ void mach_driver_init(const char** applep)
 		// we're being called in the child after a fork; let xtrace know about it
 		_xtrace_postfork_child();
 	}
+
+	// look up the vDSO clock now, while the host's dynamic loader can be used safely;
+	// the vDSO stays mapped at the same address in a forked child
+	__darling_vdso_clock_init();
 }
 
 __attribute__((visibility("default")))
@@ -149,8 +186,14 @@ void* elfcalls_get_pointer(void) {
 	return _elfcalls;
 };
 
+#if defined(__aarch64__)
 VISIBLE
-uint64_t mach_absolute_time(void)
+size_t elfcalls_get_size(void) {
+	return _elfcalls ? _elfcalls_size : 0;
+}
+#endif
+
+uint64_t darling_monotonic_ns(void)
 {
 	struct timespec ts;
 	uint64_t out;
@@ -161,6 +204,12 @@ uint64_t mach_absolute_time(void)
 	out += ts.tv_sec * NSEC_PER_SEC;
 	
 	return out;
+}
+
+VISIBLE
+uint64_t mach_absolute_time(void)
+{
+	return darling_ns_to_mach(darling_monotonic_ns());
 }
 
 VISIBLE

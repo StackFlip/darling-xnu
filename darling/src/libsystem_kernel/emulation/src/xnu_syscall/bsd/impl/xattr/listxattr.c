@@ -1,18 +1,31 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/listxattr.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/xattr/xattr_utils.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/xattr/xattr_store.h>
 
-#define XSIM_XATTR_NEEDS_VCHROOT 1
-#include "xattr_user.h"
+#include <darling/emulation/common/base.h>
+#include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/linux_premigration/vchroot_expand.h>
+#include <darling/emulation/common/bsdthread/per_thread_wd.h>
 
 long sys_listxattr(const char* path, char* namebuf, unsigned long size, int options)
 {
 	int ret;
-	int nr;
 	struct vchroot_expand_args vc;
+	struct xattr_target target;
 
-	ret = xsim_xattr_expand_path(path, options, &vc);
+	vc.flags = (options & DARWIN_XATTR_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
+	vc.dfd = get_perthread_wd();
+
+	__simple_snprintf(vc.path, sizeof(vc.path), "%s", path);
+	ret = vchroot_expand(&vc);
+
 	if (ret < 0)
-		return ret;
+		return errno_linux_to_bsd(ret);
 
-	nr = (options & XATTR_NOFOLLOW) ? __NR_llistxattr : __NR_listxattr;
-	return xsim_xattr_fetch_and_filter(nr, (long)vc.path, namebuf, size);
+	target.fd = -1;
+	target.dfd = vc.dfd;
+	target.path = vc.path;
+	target.nofollow = (options & DARWIN_XATTR_NOFOLLOW) != 0;
+
+	return xattr_store_list(&target, namebuf, size, options);
 }

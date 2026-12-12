@@ -1,6 +1,9 @@
 #ifndef DARLING_CONVERSION_SIGNAL_SIGACTION
 #define DARLING_CONVERSION_SIGNAL_SIGACTION
 
+
+#include <darling/emulation/common/linux_abi.h>
+
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaltstack.h>
 
@@ -43,6 +46,7 @@ struct bsd_siginfo
 #  define __SI_PAD_SIZE     ((__SI_MAX_SIZE / sizeof (int)) - 3)
 # endif
 
+LINUX_ABI_BEGIN
 struct linux_siginfo
 {
 	int si_signo;
@@ -55,15 +59,40 @@ struct linux_siginfo
 			int si_pid;
 			int si_uid;
 		};
-		void* si_addr;
+		LINUX_PTR(void*) si_addr;
 	};
 
 	union
 	{
 		int _pad[__SI_PAD_SIZE];
 		unsigned long si_value;
+		// SIGCHLD: after si_pid and si_uid
+		int si_status;
 	};
 };
+LINUX_ABI_END
+
+// si_code values of the Linux kernel (asm-generic/siginfo.h) that differ from
+// Darwin's, or that Darwin does not have.
+#define LINUX_SI_KERNEL     0x80
+#define LINUX_SI_TIMER      (-2)
+#define LINUX_SI_TKILL      (-6)
+#define LINUX_ILL_ILLOPC    1
+#define LINUX_ILL_ILLOPN    2
+#define LINUX_ILL_ILLADR    3
+#define LINUX_ILL_ILLTRP    4
+#define LINUX_ILL_PRVOPC    5
+#define LINUX_ILL_PRVREG    6
+#define LINUX_ILL_COPROC    7
+#define LINUX_ILL_BADSTK    8
+#define LINUX_FPE_INTDIV    1
+#define LINUX_FPE_INTOVF    2
+#define LINUX_FPE_FLTDIV    3
+#define LINUX_FPE_FLTOVF    4
+#define LINUX_FPE_FLTUND    5
+#define LINUX_FPE_FLTRES    6
+#define LINUX_FPE_FLTINV    7
+#define LINUX_FPE_FLTSUB    8
 
 typedef void (bsd_sig_handler)(int, struct bsd_siginfo*, void*);
 typedef void (linux_sig_handler)(int, struct linux_siginfo*, void*);
@@ -78,6 +107,8 @@ typedef void (linux_sig_handler)(int, struct linux_siginfo*, void*);
 #define XNU_SIG_ERR ((bsd_sig_handler*)-1l)
 #endif
 
+typedef void (*bsd_sig_tramp)(void*, int, int, struct bsd_siginfo*, void*);
+
 struct bsd_sigaction
 {
 	bsd_sig_handler* sa_sigaction;
@@ -88,18 +119,22 @@ struct bsd_sigaction
 struct bsd___sigaction
 {
 	bsd_sig_handler* sa_sigaction;
-	void (*sa_tramp)(void*, int, int, struct bsd_siginfo*, void*);
+	bsd_sig_tramp sa_tramp;
 	unsigned int sa_mask;
 	int sa_flags;
 };
 
+typedef void (*linux_sig_restorer)(void);
+
+LINUX_ABI_BEGIN
 struct linux_sigaction
 {
-	linux_sig_handler* sa_sigaction;
+	LINUX_PTR(linux_sig_handler*) sa_sigaction;
 	int sa_flags;
-	void (*sa_restorer)(void);
+	LINUX_PTR(linux_sig_restorer) sa_restorer;
 	linux_sigset_t sa_mask;
 };
+LINUX_ABI_END
 
 #if defined(__x86_64__)
 typedef struct _fpstate {
@@ -115,6 +150,7 @@ typedef struct _fpstate {
         unsigned padding[24];
 } *linux_fpregset_t;
 
+LINUX_ABI_BEGIN
 struct linux_gregset
 {
 	long long r8, r9, r10, r11, r12, r13, r14, r15, rdi, rsi, rbp, rbx;
@@ -122,6 +158,7 @@ struct linux_gregset
 	short cs, gs, fs, __pad0;
 	long long err, trapno, oldmask, cr2;
 };
+LINUX_ABI_END
 
 #elif defined(__i386__)
 
@@ -144,32 +181,39 @@ typedef struct _fpstate {
         } _xmm[8];
 } *linux_fpregset_t;
 
+LINUX_ABI_BEGIN
 struct linux_gregset
 {
 	int gs, fs, es, ds, edi, esi, ebp, esp, ebx, edx, ecx, eax;
 	int trapno, err, eip, cs, efl, uesp;
 	int ss;
 };
+LINUX_ABI_END
 
 #elif defined(__aarch64__) || defined(__arm64__)
 
 // ARM64 Linux FPSIMD context header
+LINUX_ABI_BEGIN
 struct linux_aarch64_ctx {
 	unsigned int magic;
 	unsigned int size;
 };
+LINUX_ABI_END
 
 // ARM64 Linux FPSIMD state (embedded in sigcontext.__reserved)
+LINUX_ABI_BEGIN
 struct linux_fpsimd_context {
 	struct linux_aarch64_ctx head;
 	unsigned int fpsr;
 	unsigned int fpcr;
 	__uint128_t vregs[32];
 };
+LINUX_ABI_END
 
 typedef struct linux_fpsimd_context *linux_fpregset_t;
 
 // ARM64 Linux general-purpose registers (matches sigcontext layout)
+LINUX_ABI_BEGIN
 struct linux_gregset
 {
 	unsigned long long fault_address;
@@ -178,15 +222,47 @@ struct linux_gregset
 	unsigned long long pc;
 	unsigned long long pstate;
 };
+LINUX_ABI_END
+
+#elif defined(__ppc__)
+
+// The ppc slice runs under mldr's ppc backend, which builds the signal frame itself. The parts of the frame that only
+// mldr and this layer use (siginfo, the flags, stack and mask of the context) are in the i386 Linux layout. The
+// machine context is the guest's: the registers in the layout of Darwin's ppc thread, float and exception states
+// (<mach/ppc/_structs.h>), in the guest's byte order, so that they are copied to the Darwin context as they are.
+struct linux_gregset
+{
+	unsigned int srr0, srr1;
+	unsigned int r[32];
+	unsigned int cr, xer, lr, ctr, mq, vrsave;
+};
+
+struct linux_ppc_float_state
+{
+	double fpregs[32];
+	unsigned int fpscr_pad;
+	unsigned int fpscr;
+};
+
+struct linux_ppc_exception_state
+{
+	unsigned int dar, dsisr, exception;
+	unsigned int pad0, pad1[4];
+};
 
 #endif
 
+LINUX_ABI_BEGIN
 struct linux_mcontext
 {
 #if defined(__aarch64__) || defined(__arm64__)
 	struct linux_gregset gregs;
 	// On ARM64 Linux, fpsimd is in __reserved area of sigcontext
 	unsigned char __reserved[4096] __attribute__((__aligned__(16)));
+#elif defined(__ppc__)
+	struct linux_ppc_exception_state es;
+	struct linux_gregset gregs;
+	struct linux_ppc_float_state fs;
 #else
 	struct linux_gregset gregs;
 	linux_fpregset_t fpregs;
@@ -198,24 +274,51 @@ struct linux_mcontext
 #endif
 	// +reserved
 };
+LINUX_ABI_END
 
+LINUX_ABI_BEGIN
 struct linux_ucontext
 {
 	unsigned long uc_flags;
-	struct linux_ucontext* uc_link;
+	LINUX_PTR(struct linux_ucontext*) uc_link;
 	struct linux_stack uc_stack;
 #if defined(__aarch64__) || defined(__arm64__)
-	// Linux arm64 reserves a 1024-bit signal mask before the aligned sigcontext.
+	// Linux reserves 1024 bits for the mask before its extensible mcontext.
 	linux_sigset_t uc_sigmask;
 	unsigned char __sigmask_padding[128 - sizeof(linux_sigset_t)];
 	struct linux_mcontext uc_mcontext;
 #else
 	struct linux_mcontext uc_mcontext;
 	linux_sigset_t uc_sigmask;
-	// linux_libc_fpstate fpregs_mem;
 #endif
+	// linux_libc_fpstate fpregs_mem;
+};
+LINUX_ABI_END
+
+#if defined(__aarch64__) || defined(__arm64__)
+struct bsd_exception_state
+{
+	unsigned long long faultvaddr; // __far (virtual fault address at offset 0)
+	unsigned int err;              // __esr (exception syndrome)
+	unsigned int trapno;           // __exception
 };
 
+struct bsd_thread_state
+{
+	unsigned long long x[29];
+	unsigned long long fp, lr, sp, pc;
+	unsigned int cpsr;
+	unsigned int _pad;
+};
+
+struct bsd_float_state
+{
+	__uint128_t v[32];
+	unsigned int fpsr;
+	unsigned int fpcr;
+	unsigned int _pad;
+};
+#elif defined(__x86_64__)
 struct bsd_exception_state
 {
 	unsigned short trapno;
@@ -226,23 +329,75 @@ struct bsd_exception_state
 
 struct bsd_thread_state
 {
-#if defined(__x86_64__)
 	long long rax, rbx, rcx, rdx, rdi, rsi, rbp, rsp, r8, r9, r10;
 	long long r11, r12, r13, r14, r15, rip, rflags, cs, fs, gs;
-#elif defined(__i386__)
-	int eax, ebx, ecx, edx, edi, esi, ebp, esp, ss, eflags;
-	int eip, cs, ds, es, fs, gs;
-#elif defined(__aarch64__) || defined(__arm64__)
-	unsigned long long x[29];
-	unsigned long long fp, lr, sp, pc;
-	unsigned int cpsr;
-#endif
 };
 
 struct bsd_float_state
 {
-	// TODO
+	int fpu_reserved[2];
+	short fpu_fcw;
+	short fpu_fsw;
+	unsigned char fpu_ftw;
+	unsigned char fpu_rsrv1;
+	unsigned short fpu_fop;
+	unsigned int fpu_ip;
+	unsigned short fpu_cs;
+	unsigned short fpu_rsrv2;
+	unsigned int fpu_dp;
+	unsigned short fpu_ds;
+	unsigned short fpu_rsrv3;
+	unsigned int fpu_mxcsr;
+	unsigned int fpu_mxcsrmask;
+	unsigned char fpu_stmm[128];
+	unsigned char fpu_xmm[256];
+	unsigned char fpu_rsrv4[96];
+	int fpu_reserved1;
 };
+#elif defined(__i386__)
+struct bsd_exception_state
+{
+	unsigned short trapno;
+	unsigned short cpu;
+	unsigned int err;
+	unsigned long faultvaddr;
+};
+
+struct bsd_thread_state
+{
+	int eax, ebx, ecx, edx, edi, esi, ebp, esp, ss, eflags;
+	int eip, cs, ds, es, fs, gs;
+};
+
+struct bsd_float_state
+{
+	// Same size as Darwin's i386 float state (524 bytes), so that
+	// uc_mcsize and the mcontext match what i386 code expects.
+	// The contents are not filled in yet.
+	unsigned char fpu_bytes[524];
+};
+#elif defined(__ppc__)
+// <mach/ppc/_structs.h>
+struct bsd_exception_state
+{
+	unsigned int dar, dsisr, exception;
+	unsigned int pad0, pad1[4];
+};
+
+struct bsd_thread_state
+{
+	unsigned int srr0, srr1;
+	unsigned int r[32];
+	unsigned int cr, xer, lr, ctr, mq, vrsave;
+};
+
+struct bsd_float_state
+{
+	double fpregs[32];
+	unsigned int fpscr_pad;
+	unsigned int fpscr;
+};
+#endif
 
 struct bsd_mcontext
 {

@@ -1,6 +1,9 @@
 #ifndef DARLING_CONVERSION_FCNTL_FCNTL
 #define DARLING_CONVERSION_FCNTL_FCNTL
 
+
+#include <darling/emulation/common/linux_abi.h>
+
 enum {
 	LINUX_F_DUPFD = 0,
 	LINUX_F_GETFD,
@@ -21,6 +24,22 @@ enum {
 	LINUX_F_GETOWN_EX,
 	LINUX_F_GETOWNER_UIDS,
 	LINUX_F_DUPFD_CLOEXEC = 1030,
+	LINUX_F_ADD_SEALS = 1033,
+	LINUX_F_GET_SEALS = 1034,
+};
+
+// memfd seals (F_ADD_SEALS)
+enum {
+	LINUX_F_SEAL_SEAL = 0x0001,
+	LINUX_F_SEAL_SHRINK = 0x0002,
+	LINUX_F_SEAL_GROW = 0x0004,
+	LINUX_F_SEAL_WRITE = 0x0008,
+};
+
+// memfd_create() flags
+enum {
+	LINUX_MFD_CLOEXEC = 0x0001,
+	LINUX_MFD_ALLOW_SEALING = 0x0002,
 };
 
 // enum {
@@ -71,6 +90,7 @@ struct bsd_flock {
 	short l_whence;
 };
 
+LINUX_ABI_BEGIN
 struct linux_flock {
 	short int l_type;
 	short int l_whence;
@@ -78,5 +98,6 @@ struct linux_flock {
 	long int l_len;
 	int l_pid;
 };
+LINUX_ABI_END
 
 #endif // DARLING_CONVERSION_FCNTL_FCNTL

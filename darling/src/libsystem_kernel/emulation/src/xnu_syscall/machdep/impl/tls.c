@@ -153,6 +153,27 @@ bool sys_thread_has_tsd_base(void)
 	}
 	return false;
 }
+
+/* TPIDR_EL0-relative offset of glibc's rseq cpu_id field, whose value the
+ * kernel keeps current across migrations. 0 means glibc did not register rseq,
+ * and _os_cpu_number() then keeps using getcpu. */
+static long rseq_cpu_id_offset = 0;
+
+/* mldr passes the offset of cpu_id_start; cpu_id follows it. The value is set
+ * once, from mach_driver_init() before the process runs other threads, so the
+ * accesses are relaxed: an acquire load would compile to ldapr, an instruction
+ * hosts older than Armv8.3 lack, on every CPU number read. */
+void sys_thread_set_rseq_cpu_id_offset(unsigned long cpu_id_start_offset)
+{
+	__atomic_store_n(&rseq_cpu_id_offset, (long)cpu_id_start_offset + 4, __ATOMIC_RELAXED);
+}
+
+/* Exported because _os_cpu_number() is inlined into other system libraries. */
+__attribute__((visibility("default")))
+long sys_thread_get_rseq_cpu_id_offset(void)
+{
+	return __atomic_load_n(&rseq_cpu_id_offset, __ATOMIC_RELAXED);
+}
 #endif
 
 void sys_thread_set_tsd_base(void* ptr, int unk)
@@ -189,9 +210,15 @@ void sys_thread_set_tsd_base(void* ptr, int unk)
 	LINUX_SYSCALL(__NR_set_thread_area, &desc);
 
 	entry_number = desc.entry_number;
-	__asm__ ("movl %0, %%fs" :: "r" (desc.entry_number*8 + 3));
+	// %gs, as on macOS: i386 Darwin code reads its TSD through it
+	__asm__ ("movl %0, %%gs" :: "r" (desc.entry_number*8 + 3));
 #elif defined(__aarch64__)
 	tsd_set(current_tid(), ptr);
 	publish_native_tsd_slot(ptr);
+#elif defined(__ppc__)
+	// The base is kept in SPRG3, which user code reads as SPR 259 (os/tsd.h). User mode cannot write it: mldr's ppc
+	// backend sets it from r3 on "sc 2", one of its Darling-private system calls.
+	register void* base asm("r3") = ptr;
+	__asm__ volatile (".long 0x44000042" :: "r" (base) : "memory");
 #endif
 }

@@ -77,8 +77,8 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
 				*optname = LINUX_SO_TYPE; break;
 			case BSD_SO_LINGER_SEC:
 				*optname = LINUX_SO_LINGER; break;
-			case BSD_SO_NOSIGNAL:
-				*optname = 0; break;
+			// BSD_SO_NOSIGPIPE has no Linux option: sys_setsockopt() and
+			// sys_getsockopt() keep it per descriptor (nosigpipe.c).
 			default:
 				return -EINVAL;
 		}
@@ -135,8 +135,10 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
 				*optname = LINUX_IP_DROP_MEMBERSHIP; break;
 			case BSD_IP_RECVTTL:
 				*optname = LINUX_IP_RECVTTL; break;
-			case BSD_IP_PKTINFO:
+			case BSD_IP_RECVPKTINFO:
 				*optname = LINUX_IP_PKTINFO; break;
+			case BSD_IP_RECVTOS:
+				*optname = LINUX_IP_RECVTOS; break;
 			case BSD_IP_DONTFRAG:
 				*optname = LINUX_IP_MTU_DISCOVER; break;
 			default:

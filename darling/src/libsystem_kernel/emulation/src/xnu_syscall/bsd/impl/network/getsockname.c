@@ -19,10 +19,10 @@ long __attribute__((visibility("default"))) xsim_original_sys_getsockname(int fd
 {
 	int ret;
 	struct sockaddr_fixup* fixed;
+	int capacity = *socklen;
 
 #ifdef __NR_socketcall
-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_GETSOCKNAME,
-			((long[6]) { fd, asa, socklen }));
+	ret = LINUX_SOCKETCALL(LINUX_SYS_GETSOCKNAME, fd, asa, socklen);
 #else
 	ret = LINUX_SYSCALL(__NR_getsockname, fd, asa, socklen);
 #endif
@@ -32,7 +32,7 @@ long __attribute__((visibility("default"))) xsim_original_sys_getsockname(int fd
 	else
 	{
 		fixed = (struct sockaddr_fixup*) asa;
-		ret = *socklen = sockaddr_fixup_from_linux(fixed, asa, *socklen);
+		ret = *socklen = sockaddr_fixup_from_linux(fixed, asa, *socklen, capacity);
 		if (ret > 0)
 			ret = 0;
 	}

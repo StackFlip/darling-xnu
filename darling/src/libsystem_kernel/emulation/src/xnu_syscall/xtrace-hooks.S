@@ -23,12 +23,27 @@
 .macro xtrace_hook name
 	.text
 	.globl _\name
+	.p2align 2
 	_\name\():
 		nop
 		nop
 		nop
 		nop
 		ret
+.endm
+
+#elif defined(__ppc__)
+
+.macro xtrace_hook name
+	.text
+	.globl _$0
+	.align 2
+	_$0:
+		nop
+		nop
+		nop
+		nop
+		blr
 .endm
 
 #else

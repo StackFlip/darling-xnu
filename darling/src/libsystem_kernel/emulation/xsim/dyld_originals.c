@@ -1,4 +1,33 @@
 #include <stdint.h>
+#include "mach_msg2.h"
+
+extern int xsim_original_mkfifoat(int, const char *, unsigned short);
+extern int xsim_original_mknodat(int, const char *, unsigned short, int);
+
+__attribute__((visibility("default")))
+int mkfifoat(int directory, const char *path, unsigned short mode)
+{
+    return xsim_original_mkfifoat(directory, path, mode);
+}
+
+__attribute__((visibility("default")))
+int mknodat(int directory, const char *path, unsigned short mode, int device)
+{
+    return xsim_original_mknodat(directory, path, mode, device);
+}
+
+extern __typeof__(mach_msg2_internal) xsim_original_mach_msg2_internal;
+
+__attribute__((visibility("default")))
+int mach_msg2_internal(void *data, uint64_t options, uint64_t bits_and_send_size,
+                       uint64_t remote_and_local, uint64_t voucher_and_id,
+                       uint64_t descriptors_and_receive_port,
+                       uint64_t receive_size_and_priority, uint64_t timeout)
+{
+    return xsim_original_mach_msg2_internal(data, options, bits_and_send_size,
+        remote_and_local, voucher_and_id, descriptors_and_receive_port,
+        receive_size_and_priority, timeout);
+}
 
 extern int xsim_original_mach_vm_map(uint32_t, uint64_t *, uint64_t, uint64_t, int,
                                       uint32_t, uint64_t, int, int, int, int);

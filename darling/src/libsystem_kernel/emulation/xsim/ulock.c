@@ -1,6 +1,7 @@
 /* Forward real Darling futex operations while implementing the public
- * ULF_NO_ERRNO contract. The legacy assembly wrappers otherwise turn an
- * encoded -Darwin-error into cerror, which crashes current libdispatch. */
+ * ULF_NO_ERRNO contract. Upstream ULOCK_SYSCALL stubs return raw negative
+ * Darwin errnos only when ULF_NO_ERRNO (0x01000000U) is set; passing it set
+ * lets result() enforce the caller's exact ULF_NO_ERRNO or errno contract. */
 #include "xsim_linux_compat.h"
 #include <stdint.h>
 #include <stdatomic.h>
@@ -37,7 +38,7 @@ int xsim_ulock_wait(uint32_t operation,void *address,uint64_t value,uint32_t tim
     int saved=*__error();
     int index=enter(address);
     if(index<0)return (int)result(-35,operation,saved);
-    long raw=xsim_original___ulock_wait(operation&~0x01000000U,address,value,timeout);
+    long raw=xsim_original___ulock_wait(operation|0x01000000U,address,value,timeout);
     unsigned int remaining=leave(index);
     /* The pinned handler converts both real futex wake and value mismatch to
      * a constant1. Return actual remaining wait calls instead of that invented
@@ -48,7 +49,7 @@ int xsim_ulock_wait(uint32_t operation,void *address,uint64_t value,uint32_t tim
 int xsim_ulock_wake(uint32_t operation,void *address,uint64_t value)
 {
     int saved=*__error();
-    return (int)result(xsim_original___ulock_wake(operation&~0x01000000U,address,value),operation,saved);
+    return (int)result(xsim_original___ulock_wake(operation|0x01000000U,address,value),operation,saved);
 }
 int __ulock_wait(uint32_t operation,void *address,uint64_t value,uint32_t timeout)
 {

@@ -80,18 +80,9 @@ int mknodat(int directory, const char *path, unsigned short mode, int device)
     return create_node(directory, path, mode, translated);
 }
 
-int openat_authenticated_np(int directory, const char *path, int flags, int authentication)
-{
-    (void)directory;
-    /* Published XNU wrapper validation. O_DP_AUTHENTICATE requires an actual
-     * data-protection backend even when AUTH_OPEN_NOAUTHFD is supplied; a
-     * normal openat would falsely claim an authenticated file descriptor.
-     */
-    if (flags & 0x200) return failure(22);
-    if (authentication < -1) return failure(9);
-    if (!path) return failure(14);
-    return failure(45);
-}
+/* openat_authenticated_np is owned by libsyscall/wrappers/open_dprotected_np.c
+ * -> sys_openat_dprotected_np in emulation/src/xnu_syscall/bsd/impl/fcntl/openat.c.
+ */
 
 /* Full-path attributes are resolved from a pinned Linux object, then converted
  * by the checked Darling inverse namespace helper. Other attribute sets retain

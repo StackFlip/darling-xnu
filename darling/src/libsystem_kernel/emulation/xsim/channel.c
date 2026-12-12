@@ -1,51 +1,16 @@
-/* Published Skywalk user ABI subset. Attribute objects have real owned
- * storage. This backend has no Nexus/channel transport, so opening or using a
- * channel reports unsupported; it never supplies a fake ring or descriptor.
+/* Published Skywalk user ABI subset (channel transport). Attribute object
+ * lifecycle lives in libsyscall/wrappers/skywalk/channel_attributes.c; this
+ * file retains the 12 truthful ENOTSUP (45) Skywalk channel-transport
+ * entry points and never supplies a fake ring or descriptor.
  */
 #include <stddef.h>
 #include <stdint.h>
-extern void *malloc(size_t);
-extern void free(void *);
 extern int *__error(void);
 extern void abort(void) __attribute__((noreturn));
 extern void _simple_dprintf(int, const char *, ...);
 
-struct channel_attr { uint64_t values[33]; };
+struct channel_attr;
 typedef struct channel_attr *channel_attr_t;
-
-channel_attr_t os_channel_attr_create(void)
-{
-    channel_attr_t attribute = malloc(sizeof(*attribute));
-    if (attribute) for (unsigned int index = 0; index < 33; index++) attribute->values[index] = 0;
-    return attribute;
-}
-
-void os_channel_attr_destroy(channel_attr_t attribute) { free(attribute); }
-
-int os_channel_attr_get(channel_attr_t attribute, int type, uint64_t *value)
-{
-    if (!attribute || !value || type < 0 || type > 32 || type == 8 || type == 16 ||
-        type == 17 || type == 27) return 22;
-    *value = type == 7 ? 1 : attribute->values[type];
-    return 0;
-}
-
-int os_channel_attr_set(channel_attr_t attribute, int type, uint64_t value)
-{
-    if (!attribute) return 22;
-    switch (type) {
-    case 6: case 10: case 12: case 27: attribute->values[type] = (uint32_t)value; return 0;
-    case 7: return value ? 0 : 45;
-    case 9: case 11:
-        if (value > 1) return 22;
-        attribute->values[type] = value; return 0;
-    case 24: case 26: case 28: case 31: attribute->values[type] = value != 0; return 0;
-    case 0: case 1: case 2: case 3: case 4: case 5: case 14: case 15: case 18:
-    case 19: case 20: case 21: case 22: case 23: case 25: case 29: case 30: case 32:
-        return 45;
-    default: return 22;
-    }
-}
 
 static int unavailable(void) { *__error() = 45; return -1; }
 

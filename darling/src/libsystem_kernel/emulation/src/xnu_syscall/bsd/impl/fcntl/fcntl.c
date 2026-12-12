@@ -466,7 +466,12 @@ static long sys_fcntl_common(int fd, int cmd, long arg, bool cancelable);
 long __attribute__((visibility("default"))) sys_fcntl(int fd, int cmd, long arg)
 {
 	CANCELATION_POINT();
+#ifdef VARIANT_DYLD
+	extern long xsim_fcntl(int, int, long);
+	return xsim_fcntl(fd, cmd, arg);
+#else
 	return sys_fcntl_common(fd, cmd, arg, true);
+#endif
 }
 
 #ifdef VARIANT_DYLD

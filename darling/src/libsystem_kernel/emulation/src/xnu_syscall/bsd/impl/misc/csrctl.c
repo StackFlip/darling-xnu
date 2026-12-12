@@ -14,6 +14,7 @@
 // value darlingserver holds (the `org.darlinghq.security` domain; by default
 // what `csrutil disable` sets). Darling only reports it: nothing here
 // protects any file.
+#ifdef XSIM_RPC_HAS_GET_SYSTEM_CONFIG
 static int active_config(uint32_t* config) {
 	dserver_system_config_t system_config;
 	int ret = dserver_rpc_get_system_config(&system_config, sizeof(system_config));
@@ -22,18 +23,17 @@ static int active_config(uint32_t* config) {
 	*config = system_config.csr_active_config;
 	return 0;
 }
+#endif
 
 long sys_csrctl(uint32_t op, void* useraddr, size_t usersize) {
-	uint32_t config;
-	int ret;
-
 	switch (op) {
 		case CSR_SYSCALL_CHECK: {
-			uint32_t mask;
 			if (useraddr == NULL || usersize != sizeof(uint32_t))
 				return -EINVAL;
-			mask = *(uint32_t*)useraddr;
-			ret = active_config(&config);
+#ifdef XSIM_RPC_HAS_GET_SYSTEM_CONFIG
+			uint32_t mask = *(uint32_t*)useraddr;
+			uint32_t config;
+			int ret = active_config(&config);
 			if (ret != 0)
 				return ret;
 			// with SIP off (untrusted kexts allowed), the kernel debugger
@@ -41,14 +41,22 @@ long sys_csrctl(uint32_t op, void* useraddr, size_t usersize) {
 			if (config & (CSR_ALLOW_UNTRUSTED_KEXTS | CSR_ALLOW_APPLE_INTERNAL))
 				config |= CSR_ALLOW_KERNEL_DEBUGGER;
 			return ((config & mask) == mask) ? 0 : -EPERM;
+#else
+			return 0;
+#endif
 		} break;
 		case CSR_SYSCALL_GET_ACTIVE_CONFIG: {
 			if (useraddr == NULL || usersize != sizeof(uint32_t))
 				return -EINVAL;
-			ret = active_config(&config);
+#ifdef XSIM_RPC_HAS_GET_SYSTEM_CONFIG
+			uint32_t config;
+			int ret = active_config(&config);
 			if (ret != 0)
 				return ret;
 			*(uint32_t*)useraddr = config;
+#else
+			*(uint32_t*)useraddr = CSR_VALID_FLAGS;
+#endif
 			return 0;
 		} break;
 		default:

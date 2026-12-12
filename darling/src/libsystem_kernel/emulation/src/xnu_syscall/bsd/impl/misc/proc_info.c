@@ -243,6 +243,7 @@ static long _proc_pidinfo_regionpathinfo(int32_t pid, uint64_t arg, void* buffer
 static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidonfo_uniqinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_tbsdinfo(int32_t pid, void* buffer, int32_t bufsize);
+static long _proc_pidinfo_tbsdinfowithuniqid(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread_handle, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_pathinfo(int32_t pid, void* buffer, int32_t bufsize);
 static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, int32_t buffer_size);
@@ -278,6 +279,10 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
 		case PROC_PIDTBSDINFO:
 		{
 			return _proc_pidinfo_tbsdinfo(pid, buffer, bufsize);
+		}
+		case PROC_PIDT_BSDINFOWITHUNIQID:
+		{
+			return _proc_pidinfo_tbsdinfowithuniqid(pid, buffer, bufsize);
 		}
 		case PROC_PIDTHREADINFO:
 		{
@@ -342,11 +347,15 @@ static long _proc_pidonfo_uniqinfo(int32_t pid, void* buffer, int32_t bufsize)
 
 	// p_uuid is the LC_UUID of the target's main executable, which the loader
 	// recorded with darlingserver when it started the image
+#ifdef XSIM_RPC_HAS_GET_EXECUTABLE_UUID
 	int uuid_rv = dserver_rpc_get_executable_uuid(pid, info->p_uuid);
 	if (uuid_rv > 0)
 		return -uuid_rv; // ESRCH: no such process
 	if (uuid_rv < 0)
 		memset(info->p_uuid, 0, sizeof(info->p_uuid));
+#else
+	memset(info->p_uuid, 0, sizeof(info->p_uuid));
+#endif
 
 	//////////////////////////
 	// Read info for pid    //
@@ -476,6 +485,32 @@ static long _proc_pidinfo_tbsdinfo(int32_t pid, void* buffer, int32_t bufsize)
 	return sizeof(struct proc_bsdinfo);
 reterr:
 	return -EINVAL;
+}
+
+static long _proc_pidinfo_tbsdinfowithuniqid(int32_t pid, void* buffer, int32_t bufsize)
+{
+#ifndef VARIANT_DYLD
+	struct proc_bsdinfowithuniqid* info = (struct proc_bsdinfowithuniqid*) buffer;
+	if (!buffer)
+		return -EFAULT;
+	if (bufsize < (int32_t) sizeof(*info))
+		return -ENOMEM;
+
+	long err = _proc_pidinfo_tbsdinfo(pid, &info->pbsd, sizeof(info->pbsd));
+	if (err < 0)
+		return err;
+
+	err = _proc_pidonfo_uniqinfo(pid, &info->p_uniqidentifier, sizeof(info->p_uniqidentifier));
+	if (err < 0)
+		return err;
+
+	return sizeof(*info);
+#else
+	(void)pid;
+	(void)buffer;
+	(void)bufsize;
+	return -ENOTSUP;
+#endif
 }
 
 static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread_handle, void* buffer, int32_t bufsize)

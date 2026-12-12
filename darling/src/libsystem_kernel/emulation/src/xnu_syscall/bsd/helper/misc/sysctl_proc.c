@@ -373,6 +373,7 @@ void skip_stat_elems(char** buf, int count)
 
 void darling_process_uidgid(int pid, int* uid, int* gid)
 {
+#ifdef XSIM_RPC_HAS_PROCESS_UIDGID
 	int32_t target_uid = 0, target_gid = 0;
 
 	// Read-only: the credentials the target's audit token carries. Ids are unsigned, so a
@@ -384,6 +385,9 @@ void darling_process_uidgid(int pid, int* uid, int* gid)
 		*gid = target_gid;
 		return;
 	}
+#else
+	(void)pid;
+#endif
 
 	*uid = sys_getuid();
 	*gid = sys_getgid();

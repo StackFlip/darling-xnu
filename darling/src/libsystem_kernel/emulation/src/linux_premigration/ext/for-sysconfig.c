@@ -26,9 +26,11 @@
 #include <xsim_rpc_features.h>
 
 // darlingserver calls return 0 or a negative Linux errno value
+#if defined(XSIM_RPC_HAS_GET_SYSTEM_CONFIG) || defined(XSIM_RPC_HAS_SET_SYSTEM_CONFIG) || defined(XSIM_RPC_HAS_WAIT_SYSTEM_CONFIG)
 static int to_bsd_error(int result) {
 	return (result < 0) ? -errno_linux_to_bsd(result) : 0;
 };
+#endif
 
 int __darling_get_system_config(dserver_system_config_t* config) {
 #ifdef XSIM_RPC_HAS_GET_SYSTEM_CONFIG
@@ -40,9 +42,18 @@ int __darling_get_system_config(dserver_system_config_t* config) {
 };
 
 int __darling_set_system_config(const dserver_system_config_t* config) {
+#ifdef XSIM_RPC_HAS_SET_SYSTEM_CONFIG
 	return to_bsd_error(dserver_rpc_set_system_config(config, sizeof(*config)));
+#else
+	(void)config;
+	return ENOSYS;
+#endif
 };
 
 int __darling_wait_system_config(void) {
+#ifdef XSIM_RPC_HAS_WAIT_SYSTEM_CONFIG
 	return to_bsd_error(dserver_rpc_wait_system_config());
+#else
+	return ENOSYS;
+#endif
 };

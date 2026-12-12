@@ -104,12 +104,14 @@ restart:
 		signal = signum_linux_to_bsd(signal);
 		// A process started with POSIX_SPAWN_START_SUSPENDED stops itself with a SIGSTOP of its own making. Like on
 		// macOS, where such a process is suspended and not stopped by a signal, it is reported as stopped without one.
+#ifdef XSIM_RPC_HAS_STOPPED_AT_START
 		if (signal == SIGSTOP)
 		{
 			bool at_start = false;
 			if (dserver_rpc_stopped_at_start(ret, &at_start) >= 0 && at_start)
 				signal = 0;
 		}
+#endif
 		*status = (*status & 0x7f) | (signal << 8);
 	}
 

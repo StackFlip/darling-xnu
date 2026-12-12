@@ -26,6 +26,7 @@
 
 #include <xsim_rpc_features.h>
 
+#ifdef XSIM_RPC_HAS_GET_PLATFORM_IDENTITY
 enum {
 	identity_empty,
 	identity_filling,
@@ -60,3 +61,9 @@ const dserver_platform_identity_t* platform_identity(void)
 
 	return &identity;
 }
+#else
+const dserver_platform_identity_t* platform_identity(void)
+{
+	return NULL;
+}
+#endif

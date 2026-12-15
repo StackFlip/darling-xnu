@@ -28,6 +28,19 @@ bool mach_sq_msg(mach_msg_header_t* msg, mach_msg_option_t option, mach_msg_size
 struct linux_siginfo;
 bool mach_sq_defer_signal(int linux_signum, const struct linux_siginfo* info);
 
+#if defined(__x86_64__) && !defined(VARIANT_DYLD)
+bool mach_sq_thread_state_clean(uint32_t* death_gen_out);
+bool mach_sq_cs_state_gen(uint32_t* cs_gen_out);
+bool mach_sq_scan_request(const mach_msg_header_t* msg, mach_msg_option_t option, mach_msg_size_t send_size,
+		mach_msg_size_t rcv_size, mach_port_name_t reply, void* dst, uint32_t* generation,
+		bool* capture, mach_msg_return_t* result);
+void mach_sq_scan_reply(const void* dst, mach_port_name_t reply, uint32_t generation);
+bool mach_sq_scan_deallocate(mach_port_name_t target, mach_port_name_t name, int* result);
+void mach_sq_scan_end(void);
+#else
+static inline void mach_sq_scan_end(void) {}
+#endif
+
 // in the child of a fork: the region was not inherited
 void mach_sq_postfork_child(void);
 

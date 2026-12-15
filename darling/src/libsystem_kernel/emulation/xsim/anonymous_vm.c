@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdatomic.h>
 #include "xsim_linux_compat.h"
+#include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
 #include <darling/emulation/other/mach/lkm.h>
 #ifdef XSIM_SANDBOX_BACKEND
 #include "sandbox.h"
@@ -1822,6 +1823,7 @@ int xsim_mach_vm_protect(uint32_t task,uint64_t address,uint64_t size,int maximu
 }
 int xsim_mach_vm_deallocate(uint32_t task,uint64_t address,uint64_t size)
 {
+    mach_sq_scan_end();
     int (*call)(uint32_t,uint64_t,uint64_t)=xsim_original_mach_vm_deallocate;
     if(task!=mach_task_self_)return call(task,address,size);
     if(size&&size<=UINT64_MAX-(PAGE-1)&&address<=UINT64_MAX-size-(PAGE-1)){

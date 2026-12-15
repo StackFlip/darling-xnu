@@ -48,6 +48,7 @@ long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 	// reaper as its parent, so it names the process that forked it itself.
 	int forker_pid = (int)LINUX_SYSCALL0(__NR_getpid);
 
+	mach_sq_scan_end();
 	psynch_inproc_prefork(&psynch_sigmask);
 
 	// Fork through the host libc rather than with a raw syscall. Its fork()

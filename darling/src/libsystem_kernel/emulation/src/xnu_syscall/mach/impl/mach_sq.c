@@ -225,8 +225,15 @@ void mach_sq_prepare(void)
 	sq_attach();
 }
 
+#if defined(__x86_64__)
+static void scan_postfork(void);
+#endif
+
 void mach_sq_postfork_child(void)
 {
+#if defined(__x86_64__)
+	scan_postfork();
+#endif
 	// the mappings were not inherited (MADV_DONTFORK), and the child's ports are a new space in the server
 	sq_view.s = NULL;
 	sq_view.q = NULL;
@@ -305,6 +312,254 @@ static bool sq_copyout(void* dst, const void* src, unsigned long size)
 	long ret = LINUX_SYSCALL(__NR_process_vm_writev, sq_pid, &local, 1, &remote, 1, 0);
 	return ret == (long) size;
 }
+
+#if defined(__x86_64__)
+#include <mach/mach_init.h>
+#include <mach/task.h>
+#include <mach/thread_act.h>
+#include <mach/i386/thread_status.h>
+#include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+#include <darlingserver/port-batch.h>
+
+extern int xsim_dserver_rpc_port_batch(const xsim_port_batch_t* batch);
+extern void xsim_csops_postfork_child(void);
+
+static bool sq_task_state_ready(void)
+{
+	return sq_ready() && (__atomic_load_n(&sq_view.s->hdr.flags, __ATOMIC_ACQUIRE) & DSQ_FLAG_TASK_STATE);
+}
+
+bool mach_sq_thread_state_clean(uint32_t* death_gen_out)
+{
+	if (!sq_task_state_ready())
+		return false;
+	*death_gen_out = __atomic_load_n(&sq_view.s->hdr.thread_death_gen, __ATOMIC_ACQUIRE);
+	return !__atomic_load_n(&sq_view.s->hdr.thread_state_dirty, __ATOMIC_ACQUIRE);
+}
+
+bool mach_sq_cs_state_gen(uint32_t* cs_gen_out)
+{
+	if (!sq_task_state_ready())
+		return false;
+	*cs_gen_out = __atomic_load_n(&sq_view.s->hdr.cs_state_gen, __ATOMIC_ACQUIRE);
+	return true;
+}
+
+// Only this tid uses its slot. A collision, nested signal or missing region
+// just disables the shortcut. Release the slot at every unrelated operation.
+#define SCAN_SLOTS 64u
+#define SCAN_LIMIT 512u
+struct thread_scan {
+	int owner;
+	uint32_t death_gen, count, remaining, next_get_idx, next_free_idx;
+	mach_port_name_t ports[SCAN_LIMIT];
+	xsim_port_batch_t pending;
+};
+static struct thread_scan scans[SCAN_SLOTS];
+
+static struct thread_scan* scan_acquire(bool create)
+{
+	if (__atomic_load_n(&sq_state, __ATOMIC_ACQUIRE) != SQ_STATE_READY)
+		return NULL;
+	int tid = __darling_fast_gettid();
+	if (tid <= 0)
+		return NULL;
+	struct thread_scan* scan = &scans[(unsigned)tid % SCAN_SLOTS];
+	int expected = create ? 0 : tid;
+	// Most traps have no scan. Avoid a locked write to an unrelated slot.
+	if (__atomic_load_n(&scan->owner, __ATOMIC_RELAXED) != expected)
+		return NULL;
+	if (!__atomic_compare_exchange_n(&scan->owner, &expected, -tid, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return NULL;
+	return scan;
+}
+
+static void scan_release(struct thread_scan* scan, bool keep)
+{
+	int owner = __atomic_load_n(&scan->owner, __ATOMIC_RELAXED);
+	__atomic_store_n(&scan->owner, keep ? -owner : 0, __ATOMIC_RELEASE);
+}
+
+static int scan_flush(struct thread_scan* scan)
+{
+	xsim_port_batch_t* pending = &scan->pending;
+	if (!pending->count)
+		return KERN_SUCCESS;
+
+	static int unsupported;
+	int code = -LINUX_ENOSYS;
+	if (!__atomic_load_n(&unsupported, __ATOMIC_RELAXED))
+		code = xsim_dserver_rpc_port_batch(pending);
+	if (code == -LINUX_ENOSYS) {
+		__atomic_store_n(&unsupported, 1, __ATOMIC_RELAXED);
+		code = KERN_SUCCESS;
+		for (uint32_t i = 0; i < pending->count; ++i) {
+			int error = dserver_rpc_mach_port_deallocate(mach_task_self_, pending->names[i]);
+			if (!code)
+				code = error;
+		}
+	}
+	scan->remaining -= pending->count;
+	pending->count = 0;
+	if (code) {
+		__simple_printf("mach_port_deallocate batch failed: %d\n", code);
+		if (code < 0)
+			__simple_abort();
+	}
+	return code;
+}
+
+void mach_sq_scan_end(void)
+{
+	struct thread_scan* scan = scan_acquire(false);
+	if (scan) {
+		scan_flush(scan);
+		scan_release(scan, false);
+	}
+}
+
+static uint32_t scan_find(struct thread_scan* scan, mach_port_name_t name, uint32_t hint)
+{
+	if (MACH_PORT_VALID(name)) {
+		if (hint < scan->count && scan->ports[hint] == name)
+			return hint;
+		for (uint32_t i = 0; i < scan->count; ++i)
+			if (scan->ports[i] == name)
+				return i;
+	}
+	return scan->count;
+}
+
+bool mach_sq_scan_deallocate(mach_port_name_t target, mach_port_name_t name, int* result)
+{
+	struct thread_scan* scan = scan_acquire(false);
+	if (!scan)
+		return false;
+	uint32_t index = scan_find(scan, name, scan->next_free_idx);
+	if (target != mach_task_self_ || index == scan->count) {
+		scan_flush(scan);
+		scan_release(scan, false);
+		return false;
+	}
+
+	scan->ports[index] = MACH_PORT_NULL;
+	scan->next_free_idx = index + 1;
+	scan->pending.names[scan->pending.count++] = name;
+	*result = KERN_SUCCESS;
+	if (scan->pending.count == scan->remaining || scan->pending.count == XSIM_PORT_BATCH_MAX)
+		*result = scan_flush(scan);
+	scan_release(scan, scan->remaining != 0 && !*result);
+	return true;
+}
+
+// Use the generated MIG types. The stubs pass send_size separately and
+// leave Head.msgh_size unspecified. Copyout swaps the two dispositions.
+#define SCAN_REPLY_BITS MACH_MSGH_BITS(0, MACH_MSG_TYPE_PORT_SEND_ONCE)
+#define STATE_SIZE (offsetof(__Reply__thread_get_state_t, old_state) + sizeof(x86_thread_state64_t))
+_Static_assert(sizeof(__Request__task_threads_t) == 24 && sizeof(__Reply__task_threads_t) == 56, "task_threads ABI");
+_Static_assert(sizeof(__Request__thread_get_state_t) == 40 && STATE_SIZE == 208, "thread_get_state ABI");
+_Static_assert(x86_THREAD_STATE64 == 4 && x86_THREAD_STATE64_COUNT == 42, "x86 state ABI");
+
+static bool scan_header(const mach_msg_header_t* h, mach_port_name_t reply)
+{
+	return MACH_PORT_VALID(reply) && h->msgh_local_port == reply && !h->msgh_voucher_port &&
+		h->msgh_bits == MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE);
+}
+
+static bool scan_state(const __Request__thread_get_state_t* req, void* dst,
+		mach_msg_size_t rcv_size, mach_msg_option_t option, mach_msg_return_t* result)
+{
+	uint32_t trailer = dsq_trailer_size(option);
+	if (req->flavor != x86_THREAD_STATE64 || req->old_stateCnt < x86_THREAD_STATE64_COUNT ||
+			__builtin_memcmp(&req->NDR, &NDR_record, sizeof(NDR_record)) || rcv_size < STATE_SIZE + trailer)
+		return false;
+	struct thread_scan* scan = scan_acquire(false);
+	if (!scan)
+		return false;
+	scan_flush(scan);
+	uint32_t gen;
+	uint32_t i = scan_find(scan, req->Head.msgh_remote_port, scan->next_get_idx);
+	if (i == scan->count || !mach_sq_thread_state_clean(&gen) || gen != scan->death_gen) {
+		scan_release(scan, false);
+		return false;
+	}
+
+	// A clean task has only zero-initialized default states. Return exactly
+	// 42 words, followed by a format-0 trailer with zeroed optional fields.
+	union {
+		__Reply__thread_get_state_t reply;
+		unsigned char bytes[STATE_SIZE + DSQ_TRAILER_MAX];
+	} out;
+	__builtin_memset(out.bytes, 0, STATE_SIZE + trailer);
+	out.reply.Head.msgh_bits = SCAN_REPLY_BITS;
+	out.reply.Head.msgh_size = STATE_SIZE;
+	out.reply.Head.msgh_local_port = req->Head.msgh_local_port;
+	out.reply.Head.msgh_id = 3703;
+	out.reply.NDR = NDR_record;
+	out.reply.RetCode = KERN_SUCCESS;
+	out.reply.old_stateCnt = x86_THREAD_STATE64_COUNT;
+	mach_msg_trailer_t tail = { MACH_MSG_TRAILER_FORMAT_0, trailer };
+	__builtin_memcpy(out.bytes + STATE_SIZE, &tail, sizeof(tail));
+	*result = sq_copyout(dst, out.bytes, STATE_SIZE + trailer) ? MACH_MSG_SUCCESS : MACH_RCV_INVALID_DATA;
+	scan->next_get_idx = i + 1;
+	scan_release(scan, *result == MACH_MSG_SUCCESS);
+	return true;
+}
+
+bool mach_sq_scan_request(const mach_msg_header_t* msg, mach_msg_option_t option, mach_msg_size_t send_size,
+		mach_msg_size_t rcv_size, mach_port_name_t reply, void* dst, uint32_t* generation,
+		bool* capture, mach_msg_return_t* result)
+{
+	const mach_msg_option_t rpc = MACH_SEND_MSG | MACH_RCV_MSG;
+	if (msg && dst && (option & rpc) == rpc && !(option & ~(rpc | MACH_RCV_TRAILER_MASK)) &&
+			(send_size == sizeof(__Request__task_threads_t) || send_size == sizeof(__Request__thread_get_state_t)) &&
+			sq_task_state_ready()) {
+		__Request__thread_get_state_t req;
+		if (sq_copyin(&req, msg, send_size) && scan_header(&req.Head, reply)) {
+			if (req.Head.msgh_id == 3603 && send_size == sizeof(req) &&
+					scan_state(&req, dst, rcv_size, option, result))
+				return true;
+			if (req.Head.msgh_id == 3402 && send_size == sizeof(__Request__task_threads_t) &&
+					req.Head.msgh_remote_port == mach_task_self_ &&
+					rcv_size >= sizeof(__Reply__task_threads_t) + dsq_trailer_size(option)) {
+				mach_sq_scan_end();
+				*capture = mach_sq_thread_state_clean(generation);
+				return false;
+			}
+		}
+	}
+	mach_sq_scan_end();
+	return false;
+}
+
+void mach_sq_scan_reply(const void* dst, mach_port_name_t reply, uint32_t generation)
+{
+	__Reply__task_threads_t r;
+	uint32_t gen;
+	if (!sq_copyin(&r, dst, sizeof(r)) || r.Head.msgh_id != 3502 || r.Head.msgh_size != sizeof(r) ||
+			r.Head.msgh_bits != (MACH_MSGH_BITS_COMPLEX | SCAN_REPLY_BITS) || r.Head.msgh_remote_port ||
+			r.Head.msgh_local_port != reply || r.Head.msgh_voucher_port || r.msgh_body.msgh_descriptor_count != 1 ||
+			r.act_list.type != MACH_MSG_OOL_PORTS_DESCRIPTOR || r.act_list.disposition != MACH_MSG_TYPE_PORT_SEND ||
+			!r.act_listCnt || r.act_listCnt > SCAN_LIMIT || r.act_list.count != r.act_listCnt ||
+			__builtin_memcmp(&r.NDR, &NDR_record, sizeof(NDR_record)) ||
+			!mach_sq_thread_state_clean(&gen) || gen != generation)
+		return;
+	struct thread_scan* scan = scan_acquire(true);
+	if (!scan)
+		return;
+	scan->count = scan->remaining = r.act_listCnt;
+	scan->death_gen = generation;
+	scan->next_get_idx = scan->next_free_idx = scan->pending.count = 0;
+	scan_release(scan, sq_copyin(scan->ports, r.act_list.address, r.act_listCnt * sizeof(scan->ports[0])));
+}
+
+static void scan_postfork(void)
+{
+	for (unsigned i = 0; i < SCAN_SLOTS; ++i)
+		__atomic_store_n(&scans[i].owner, 0, __ATOMIC_RELAXED);
+	xsim_csops_postfork_child();
+}
+#endif
 
 static void sq_futex_wake(uint64_t* word, int count)
 {

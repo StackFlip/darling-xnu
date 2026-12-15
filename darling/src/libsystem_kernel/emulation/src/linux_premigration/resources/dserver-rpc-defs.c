@@ -264,6 +264,60 @@ _Static_assert(sizeof(dserver_rpc_call_mach_msg_overwrite_t) == 56, "unexpected 
 _Static_assert(sizeof(struct xsim_mach_inline_req_meta) == 8, "unexpected req meta size");
 _Static_assert(sizeof(struct xsim_mach_inline_reply_hdr) == 16, "unexpected inline reply hdr size");
 
+#if defined(__x86_64__) && !defined(VARIANT_DYLD)
+#include <darlingserver/port-batch.h>
+
+int xsim_dserver_rpc_port_batch(const xsim_port_batch_t* batch)
+{
+	size_t length = xsim_port_batch_size(batch->count);
+	if (!length)
+		return -LINUX_EINVAL;
+	dserver_rpc_callhdr_t header = {
+		.number = XSIM_DSERVER_CALLNUM_MACH_PORT_DEALLOCATE_BATCH,
+		.pid = dserver_rpc_hooks_get_pid(),
+		.tid = dserver_rpc_hooks_get_tid(),
+		.architecture = dserver_rpc_hooks_get_architecture(),
+	};
+	dserver_rpc_hooks_iovec_t parts[] = {
+		{ .iov_base = &header, .iov_len = sizeof(header) },
+		{ .iov_base = (void*)batch, .iov_len = length },
+	};
+	dserver_rpc_hooks_msghdr_t request = {
+		.msg_name = dserver_rpc_hooks_get_server_address(),
+		.msg_namelen = dserver_rpc_hooks_get_server_address_length(),
+		.msg_iov = parts, .msg_iovlen = 2,
+	};
+	int socket = dserver_rpc_hooks_get_socket();
+	long status;
+	do {
+		status = dserver_rpc_hooks_send_message(socket, &request);
+	} while (status == -LINUX_EINTR);
+	if (status < 0)
+		return status;
+	if ((size_t)status != sizeof(header) + length)
+		return dserver_rpc_hooks_get_communication_error_status();
+
+	union {
+		dserver_rpc_replyhdr_t header;
+		dserver_s2c_call_t s2c;
+	} reply;
+	char control[DSERVER_RPC_HOOKS_CMSG_SPACE(sizeof(int))];
+	dserver_rpc_hooks_iovec_t data = { .iov_base = &reply, .iov_len = sizeof(reply) };
+	dserver_rpc_hooks_msghdr_t response = {
+		.msg_iov = &data, .msg_iovlen = 1, .msg_control = control,
+	};
+	do {
+		response.msg_controllen = sizeof(control);
+		status = dserver_rpc_hooks_receive_message(socket, &response);
+	} while (status == -LINUX_EINTR);
+	if (status < 0)
+		return status;
+	if (status != sizeof(reply.header) || reply.header.number != header.number)
+		return dserver_rpc_hooks_get_communication_error_status();
+	return reply.header.code;
+}
+#endif
+
 int xsim_dserver_rpc_mach_msg_overwrite_inline(
 	void* msg,
 	int32_t option,

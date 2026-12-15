@@ -1,6 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.h>
 
 #include <sys/errno.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -26,6 +27,7 @@ long sys_bsdthread_terminate(void* stackaddr, unsigned long freesize, int port,
 		int join_sem)
 {
 #ifndef VARIANT_DYLD
+	mach_sq_scan_end();
 #ifdef BSDTHREAD_WRAP_LINUX_PTHREAD
 	// Implemented in libdyld
 	extern int __darling_thread_terminate(void* stackaddr,

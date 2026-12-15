@@ -1,6 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
 
 #include <sys/errno.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
 #include <stddef.h>
 #include <sys/queue.h>
 #include <sys/_types/_timespec.h>
@@ -508,6 +509,7 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
 		case WQOPS_THREAD_RETURN:
 			// The thread has completed its job and can be either recycled
 			// or terminated.
+			mach_sq_scan_end();
 			worker_return();
 		case WQOPS_SET_EVENT_MANAGER_PRIORITY:
 		case WQOPS_QUEUE_NEWSPISUPP:

@@ -149,6 +149,16 @@ mach_msg_return_t mach_msg_overwrite_aux_trap_impl(
 	int code;
 	mach_msg_return_t result;
 
+#if defined(__x86_64__) && !defined(VARIANT_DYLD)
+	bool capture = false;
+	uint32_t generation = 0;
+	void* dst = rcv_msg ? rcv_msg : msg;
+	if (auxiliary)
+		mach_sq_scan_end();
+	else if (mach_sq_scan_request(msg, option, send_size, rcv_size, rcv_name, dst, &generation, &capture, &result))
+		return result;
+#endif
+
 	// simple messages to this task's own ports in shared-queue mode
 	if (!auxiliary && mach_sq_msg(msg, option, send_size, rcv_size, rcv_name, timeout, rcv_msg, &result))
 		return result;
@@ -315,6 +325,10 @@ check_code:
 		__simple_abort();
 	}
 
+#if defined(__x86_64__) && !defined(VARIANT_DYLD)
+	if (capture && code == MACH_MSG_SUCCESS)
+		mach_sq_scan_reply(dst, rcv_name, generation);
+#endif
 	return code;
 }
 
@@ -489,6 +503,7 @@ kern_return_t _kernelrpc_mach_vm_deallocate_trap_impl(
 				mach_vm_size_t size
 )
 {
+	mach_sq_scan_end();
 	int ret;
 
 	if (target != 0 && target != mach_task_self())
@@ -689,6 +704,7 @@ kern_return_t _kernelrpc_mach_port_allocate_trap_impl(
 				mach_port_name_t *name
 )
 {
+	mach_sq_scan_end();
 	int code;
 
 	// the server puts the new receive right in shared-queue mode only for a task with a region
@@ -711,6 +727,7 @@ kern_return_t _kernelrpc_mach_port_destroy_trap_impl(
 				mach_port_name_t name
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_destruct(target, name, 0, 0);
 
 	if (code < 0) {
@@ -726,7 +743,12 @@ kern_return_t _kernelrpc_mach_port_deallocate_trap_impl(
 				mach_port_name_t name
 )
 {
-	int code = dserver_rpc_mach_port_deallocate(target, name);
+	int code;
+#if defined(__x86_64__) && !defined(VARIANT_DYLD)
+	if (mach_sq_scan_deallocate(target, name, &code))
+		return code;
+#endif
+	code = dserver_rpc_mach_port_deallocate(target, name);
 
 	if (code < 0) {
 		__simple_printf("mach_port_deallocate failed (internally): %d\n", code);
@@ -743,6 +765,7 @@ kern_return_t _kernelrpc_mach_port_mod_refs_trap_impl(
 				mach_port_delta_t delta
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_mod_refs(target, name, right, delta);
 
 	if (code < 0) {
@@ -759,6 +782,7 @@ kern_return_t _kernelrpc_mach_port_move_member_trap_impl(
 				mach_port_name_t after
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_move_member(target, member, after);
 
 	if (code < 0) {
@@ -776,6 +800,7 @@ kern_return_t _kernelrpc_mach_port_insert_right_trap_impl(
 				mach_msg_type_name_t polyPoly
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_insert_right(target, name, poly, polyPoly);
 
 	if (code < 0) {
@@ -792,6 +817,7 @@ kern_return_t _kernelrpc_mach_port_insert_member_trap_impl(
 				mach_port_name_t pset
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_insert_member(target, name, pset);
 
 	if (code < 0) {
@@ -808,6 +834,7 @@ kern_return_t _kernelrpc_mach_port_extract_member_trap_impl(
 				mach_port_name_t pset
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_extract_member(target, name, pset);
 
 	if (code < 0) {
@@ -825,6 +852,7 @@ kern_return_t _kernelrpc_mach_port_construct_trap_impl(
 				mach_port_name_t *name
 )
 {
+	mach_sq_scan_end();
 	int code;
 
 	mach_sq_prepare();
@@ -846,6 +874,7 @@ kern_return_t _kernelrpc_mach_port_destruct_trap_impl(
 				uint64_t guard
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_destruct(target, name, srdelta, guard);
 
 	if (code < 0) {
@@ -863,6 +892,7 @@ kern_return_t _kernelrpc_mach_port_guard_trap_impl(
 				boolean_t strict
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_guard(target, name, guard, strict);
 
 	if (code < 0) {
@@ -879,6 +909,7 @@ kern_return_t _kernelrpc_mach_port_unguard_trap_impl(
 				uint64_t guard
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_unguard(target, name, guard);
 
 	if (code < 0) {
@@ -908,6 +939,7 @@ kern_return_t _kernelrpc_mach_port_request_notification_impl(
 	mach_port_name_t* previous
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_request_notification(task, name, msgid, sync, notify, notifyPoly, previous);
 
 	if (code < 0) {
@@ -926,6 +958,7 @@ kern_return_t _kernelrpc_mach_port_get_attributes_impl(
 	mach_msg_type_number_t* port_info_outCnt
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_get_attributes(target, name, flavor, port_info_out, port_info_outCnt);
 
 #ifdef LINUX_ABI_GUEST_BIG_ENDIAN
@@ -948,6 +981,7 @@ kern_return_t _kernelrpc_mach_port_type_impl(
 	mach_port_type_t* ptype
 )
 {
+	mach_sq_scan_end();
 	int code = dserver_rpc_mach_port_type(task, name, ptype);
 
 	if (code < 0) {

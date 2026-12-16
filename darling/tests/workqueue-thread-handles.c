@@ -60,6 +60,31 @@ static void *pthread_worker(void *arg)
 	return (void *)(intptr_t)rc;
 }
 
+// Make the first default request from a background worker. Admission must
+// still make progress while the submitting callback is blocked.
+static int check_nested_admission(void)
+{
+	dispatch_queue_t background = dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0);
+	dispatch_queue_t normal = dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0);
+	dispatch_semaphore_t started = dispatch_semaphore_create(0);
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	__block int result = 1;
+	dispatch_async(background, ^{
+		dispatch_retain(started);
+		dispatch_async(normal, ^{
+			dispatch_semaphore_signal(started);
+			dispatch_release(started);
+		});
+		result = dispatch_semaphore_wait(started, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) != 0;
+		dispatch_semaphore_signal(done);
+	});
+	dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+	dispatch_release(done);
+	dispatch_release(started);
+	if (result) fprintf(stderr, "FAIL: default callback blocked by background worker\n");
+	return result;
+}
+
 int main(void)
 {
 	int fails = 0;
@@ -77,6 +102,7 @@ int main(void)
 	if ((intptr_t)pt_rc != 0)
 		fails++;
 
+	fails += check_nested_admission();
 	dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 	dispatch_queue_t gq = dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0);
 	__block int wq_rc = 1;

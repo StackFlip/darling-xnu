@@ -4,17 +4,27 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
+static _Atomic int denied, wrong_creator;
+static int check_creator, initial_nice;
 long linux_syscall(long a,long b,long c,long d,long e,long f,int nr)
 {
 	long rc = syscall(nr,a,b,c,d,e,f);
+	if (nr == SYS_setpriority && rc == -1 && errno == EACCES) ++denied;
 	return rc == -1 ? -errno : rc;
 }
 int __darling_fast_getpid(void) { return getpid(); }
 int xsim_workqueue_pthread_create(void *t,void *(*start)(void *),void *arg)
 {
+	// In the mixed test every new thread, including the stall check,
+	// must be created at base nice. Catch a misplaced stall check even
+	// if its own attempts to spawn workers would be delegated again.
+	if (check_creator && getpriority(PRIO_PROCESS,0) != initial_nice) ++wrong_creator;
 	return pthread_create(t,NULL,start,arg);
 }
 void _simple_dprintf(int fd,const char *fmt,...) { fputs(fmt,stderr); }
@@ -26,8 +36,22 @@ unsigned _pthread_qos_class_decode(unsigned long priority,int *relative,unsigned
 	return priority & 255;
 }
 extern int test_workers(void);
+extern int test_admission(void);
 int main(void)
 {
+	pid_t child = fork();
+	if (!child) {
+		alarm(5);
+		if (!geteuid() && setuid(1000)) _exit(1);
+		initial_nice = getpriority(PRIO_PROCESS,0);
+		check_creator = 1;
+		int line = test_admission();
+		if (line || denied || wrong_creator)
+			fprintf(stderr,"admission failure at line %d, EACCES %d, wrong creator %d\n",line,denied,wrong_creator);
+		_exit(line || denied || wrong_creator);
+	}
+	int status;
+	if (child < 0 || waitpid(child,&status,0) != child || !WIFEXITED(status) || WEXITSTATUS(status)) return 1;
 	alarm(10);
 	int line = test_workers();
 	if (line) fprintf(stderr,"boot-workers.c failure at line %d\n",line);
@@ -58,6 +82,53 @@ static void idle(void)
 		unlock();
 		if (done) return;
 	}
+}
+
+static _Atomic int admission_error;
+static struct xsim_local_sem started, completed;
+
+static void mixed_callback(unsigned long priority)
+{
+	int nice = 20 - (int)xsim_syscall(__NR_getpriority,0,0,0,0,0,0);
+	if (priority == 5) {
+		if (nice != 19) admission_error = __LINE__;
+		// The first request needs a fresh worker. The second needs a stall
+		// check because both constrained slots are still held.
+		for (int i=0; i<2; ++i) {
+			if (xsim_pthread_workqueue_addthreads(1,0x15) || xsim_local_sem_wait(&started,1)) {
+				admission_error = __LINE__;
+				break;
+			}
+		}
+		release = 1;
+	} else {
+		if (priority != 0x15 || nice != base_nice) admission_error = __LINE__;
+		xsim_local_sem_post(&started);
+		while (!release) {
+			struct timespec delay={0,100000};
+			xsim_sys_linux_nanosleep(&delay,0);
+		}
+		++finished;
+	}
+	xsim_local_sem_post(&completed);
+}
+
+int test_admission(void)
+{
+	base_nice = 20 - (int)xsim_syscall(__NR_getpriority,0,0,0,0,0,0);
+	CHECK(base_nice >= 0 && base_nice < 19);
+	cpu_target = 2;
+	configuration.worker_callback = mixed_callback;
+	CHECK(!start_admission_helper());
+	ready = 1;
+	CHECK(!xsim_pthread_workqueue_addthreads(1,5));
+	for (int i=0; i<3; ++i) {
+		CHECK(!xsim_local_sem_wait(&completed,2));
+		if (admission_error) return admission_error;
+	}
+	idle();
+	CHECK(finished == 2);
+	return 0;
 }
 
 static unsigned calls;

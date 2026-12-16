@@ -157,6 +157,8 @@ static unsigned int constrained_busy,constrained_waking;
 static unsigned int cpu_target=MAX_CONSTRAINED;
 static uint64_t completions;
 static int checking_stall,stalled;
+static _Atomic int spawn_needed;
+static struct xsim_local_sem admission_wake;
 
 static int constrained_priority(unsigned long priority)
 {
@@ -322,6 +324,50 @@ static int priority_nice(unsigned long priority)
     int err=45;
     return priority_nice_mode(priority,0,&err);
 }
+// Called under state_lock only when a new thread is needed. Linux children
+// inherit the caller's nice value, including calls made inside a callback.
+// Return 1 to spawn here, 0 for deferred admission, or a negative errno.
+static int can_spawn(int target_nice)
+{
+    int biased=(int)xsim_syscall(__NR_getpriority,0,0,0,0,0,0);
+    if(biased<0)return biased;
+    if(20-biased<=target_nice)return 1;
+    if(!atomic_exchange_explicit(&spawn_needed,1,memory_order_release)) {
+        if(configuration.kevent_callback)event_wake();
+        else xsim_local_sem_post(&admission_wake);
+    }
+    return 0;
+}
+
+// Never hold the event lock while taking state_lock or starting workers.
+static void admit_deferred(void)
+{
+    if(!atomic_load_explicit(&spawn_needed,memory_order_acquire))return;
+    lock();
+    atomic_store_explicit(&spawn_needed,0,memory_order_relaxed);
+    int error=schedule_pending();
+    unlock();
+    if(error)_simple_dprintf(2,"xsim: deferred workqueue admission failed (%d)\n",error);
+}
+
+static void *admission_helper(void *unused)
+{
+    (void)unused;
+    for(;;) {
+        if(xsim_local_sem_wait(&admission_wake,0))__builtin_trap();
+        admit_deferred();
+    }
+}
+
+// Without a kevent manager, inherit base_nice from the setup thread.
+static int start_admission_helper(void)
+{
+    pthread_t thread;
+    int error=xsim_workqueue_pthread_create(&thread,admission_helper,0);
+    if(!error)pthread_detach(thread);
+    return error;
+}
+
 static void *worker(void *context)
 {
     struct worker_start *start=context;
@@ -387,8 +433,9 @@ static void *worker(void *context)
         --bucket->busy;
         if(constrained) {--constrained_busy;++completions;stalled=0;}
         /* A returned callback makes allowance available to every priority. */
-        (void)schedule_pending();
+        int error=schedule_pending();
         unlock();
+        if(error)_simple_dprintf(2,"xsim: worker callback admission failed (%d)\n",error);
     }
 }
 static void from64(struct xsim_kevent_qos *out,const struct event64 *in)
@@ -416,6 +463,7 @@ static void *event_manager(void *unused)
         int wait=drain?0:xsim_event_wait(&event_wait,1000);
         if(wait && wait!=49)__builtin_trap();
 #endif
+        admit_deferred();
         struct event64 events[EVENTS];struct xsim_kevent_qos delivered[EVENTS];
 #ifdef XSIM_WORKQUEUE_EVENT_WAIT
         struct timespec interval={0,0};
@@ -525,6 +573,9 @@ int xsim_pthread_workqueue_setup(const struct xsim_workqueue_config *candidate,s
             event_destroy();
             atomic_store(&ready,0);close(default_queue);default_queue=-1;unlock();return result;
         }
+    } else {
+        int result=start_admission_helper();
+        if(result) {unlock();return result;}
     }
     atomic_store_explicit(&ready,1,memory_order_release);
     unlock();
@@ -603,6 +654,8 @@ static int reserve_workers(struct bucket *job,unsigned int count)
         if(pool->workers==pool->busy+pool->reserved) {
             if(active_workers>=MAX_WORKERS)break;
             if(job->priority==0x02000000UL && pool->workers>=job->manager_target)break;
+            int allowed=can_spawn(pool->nice);
+            if(allowed<=0)return -allowed;
             struct worker_start start={.bucket=pool};
             pthread_t thread;
             int result=xsim_workqueue_pthread_create(&thread,worker,&start);
@@ -646,6 +699,9 @@ static int schedule_pending(void)
         }
     }
     if(blocked && !checking_stall) {
+        // A stall check can admit any pool, so it must start at base nice.
+        int allowed=can_spawn(base_nice);
+        if(allowed<=0)return -allowed;
         pthread_t thread;
         observed_completions=completions;
         checking_stall=1;

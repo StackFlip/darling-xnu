@@ -11,6 +11,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/common/guarded/table.h>
+#include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/psynch/psynch_inproc.h>
 
@@ -33,14 +34,12 @@ long sys_bsdthread_terminate(void* stackaddr, unsigned long freesize, int port,
 	extern int __darling_thread_terminate(void* stackaddr,
 			unsigned long freesize, unsigned long pthobj_size);
 
-	// the in-process psynch state of this thread can go to the next thread;
-	// before the joiner is woken, as it may free our TSD
+	// The joiner can unmap our TSD before the wake RPC returns. Finish
+	// both TSD users and retire signal delivery before waking it.
 	psynch_inproc_thread_exit();
-
-	semaphore_signal_trap_impl(join_sem);
-
-	// point of no return; let xtrace know
+	sigexc_thread_retire();
 	_xtrace_thread_exit();
+	semaphore_signal_trap_impl(join_sem);
 
 	// we can also unguard the RPC FD for this thread now
 	guard_table_remove(mach_driver_get_fd());

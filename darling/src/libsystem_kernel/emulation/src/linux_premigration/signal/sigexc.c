@@ -187,8 +187,46 @@ void sigexc_rpc_end(struct sigexc_rpc_save* save)
 		__builtin_trap();
 }
 
+// The socket accessor uses loader TLS and can restore the main thread's
+// cached descriptor. Track readiness without either TLS or guest TSD.
+// One bit per Linux TID (PID_MAX_LIMIT), initially clear even on reuse
+// because retirement precedes the join wake. Only touched pages cost RAM.
+enum { SIGEXC_TID_LIMIT = 1u << 22 };
+static _Atomic unsigned ready_threads[SIGEXC_TID_LIMIT / 32];
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal readiness must be lock-free");
+
+static bool sigexc_thread_ready(unsigned tid)
+{
+	return tid < SIGEXC_TID_LIMIT &&
+		(atomic_load_explicit(&ready_threads[tid / 32], memory_order_relaxed) & (1u << (tid % 32)));
+}
+
+static void sigexc_thread_activate(void)
+{
+	unsigned tid = LINUX_SYSCALL0(__NR_gettid);
+	if (tid < SIGEXC_TID_LIMIT)
+		atomic_fetch_or_explicit(&ready_threads[tid / 32], 1u << (tid % 32), memory_order_relaxed);
+}
+
+void sigexc_thread_retire(void)
+{
+	// Close the window before the loader takes over, including signals
+	// used by the server. Leave the host pthread library's signals alone.
+	linux_sigset_t mask = linux_async_mask(0x7fffffffULL | (~0ULL << (LINUX_SIGRTMIN - 1)));
+	if (LINUX_SYSCALL(__NR_rt_sigprocmask, 2, &mask, NULL, sizeof(mask)))
+		__builtin_trap();
+	unsigned tid = LINUX_SYSCALL0(__NR_gettid);
+	if (tid < SIGEXC_TID_LIMIT)
+		atomic_fetch_and_explicit(&ready_threads[tid / 32], ~(1u << (tid % 32)), memory_order_relaxed);
+}
+
 void sigexc_atomic_rpc_postfork_child(void)
 {
+	// Only the caller survived. Avoid dirtying untouched bitmap pages.
+	for (unsigned i = 0; i < SIGEXC_TID_LIMIT / 32; ++i)
+		if (atomic_load_explicit(&ready_threads[i], memory_order_relaxed))
+			atomic_store_explicit(&ready_threads[i], 0, memory_order_relaxed);
+	sigexc_thread_activate();
 	atomic_fetch_add_explicit(&rpc_generation, 1, memory_order_relaxed);
 	for (unsigned i = 0; i < RPC_SLOT_COUNT; ++i) {
 		atomic_store_explicit(&rpc_slots[i], 0, memory_order_relaxed);
@@ -799,6 +837,7 @@ static bool install_altstack(char* base, size_t guard, size_t size)
 
 void darling_sigexc_self(void)
 {
+	sigexc_thread_activate();
 	am_i_ptraced = true;
 
 	__simple_kprintf("darling_sigexc_self()\n");
@@ -1144,7 +1183,7 @@ static bool emulate_arm64_sigsegv_tpidrro(const struct linux_siginfo* info, stru
 }
 #endif
 
-static void log_sigexc_fault(int signum, const struct linux_siginfo* info, const struct linux_ucontext* ctxt)
+static void log_sigexc_fault(int signum, const struct linux_siginfo* info, const struct linux_ucontext* ctxt, bool ready)
 {
 	if (!info || !ctxt || (signum != LINUX_SIGABRT && !linux_fault_signal(signum)))
 		return;
@@ -1186,7 +1225,7 @@ static void log_sigexc_fault(int signum, const struct linux_siginfo* info, const
 	fault_write(&line);
 
 	// Never enter the server, VM allocator or diagnostic printf on this path.
-	if (is_thread_fault(signum, info) && (rpc || vm || guard_signal())) {
+	if (is_thread_fault(signum, info) && (!ready || rpc || vm || guard_signal())) {
 		struct linux_sigaction action = {0};
 		linux_sigset_t bit = 1ull << (signum - 1);
 		if (!LINUX_SYSCALL(__NR_rt_sigaction, signum, &action, NULL, sizeof(bit)) &&
@@ -1198,14 +1237,22 @@ static void log_sigexc_fault(int signum, const struct linux_siginfo* info, const
 
 void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
 {
+	// Only the six fault signals can arrive across the loader transition.
+	// Other signals resume normally when the loader restores the guest mask.
+	bool ready = !linux_fault_signal(linux_signum) || sigexc_thread_ready(LINUX_SYSCALL0(__NR_gettid));
 #if defined(__aarch64__) || defined(__arm64__)
 	// Consume the emulated register reads before RPC and Mach exception delivery.
-	if (linux_signum == LINUX_SIGILL && info && ctxt && emulate_arm64_sigill(info, ctxt))
+	if (ready && linux_signum == LINUX_SIGILL && info && ctxt && emulate_arm64_sigill(info, ctxt))
 		return;
-	if (linux_signum == LINUX_SIGSEGV && emulate_arm64_sigsegv_tpidrro(info, ctxt))
+	if (ready && linux_signum == LINUX_SIGSEGV && emulate_arm64_sigsegv_tpidrro(info, ctxt))
 		return;
 #endif
-	log_sigexc_fault(linux_signum, info, ctxt);
+	log_sigexc_fault(linux_signum, info, ctxt, ready);
+	if (!ready) {
+		// A fault signal number can also be sent asynchronously.
+		handle_signal_without_server(linux_signum, info, ctxt);
+		return;
+	}
 	// Only asynchronous delivery may wait for the shared queue wake.
 	if (!is_thread_fault(linux_signum, info) && mach_sq_defer_signal(linux_signum, info))
 		return;
@@ -1747,6 +1794,7 @@ void float_state_to_mcontext(const arm_neon_state64_t_linux* s, unsigned char* r
 
 void sigexc_thread_setup(void)
 {
+	sigexc_thread_activate();
 	// [guard page][sigexc_thread_state][stack]
 	size_t guard = SIGEXC_THREAD_GUARD;
 	if (default_sigaltstack_size > SIZE_MAX - guard - SIGEXC_STATE_SIZE) {

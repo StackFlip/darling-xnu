@@ -13,6 +13,7 @@
 #undef linux
 #include <darling/emulation/linux_premigration/signal/atomic_rpc.h>
 #include "fault_capture.h"
+#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/disable_threadsignal.h>
 
 #undef si_addr
 #undef si_band
@@ -24,7 +25,8 @@
 #undef __SI_PAD_SIZE
 #define _fpstate darling_fpstate
 #include <darling/emulation/conversion/signal/sigaction.h>
-#define SIGNAL_SIGEXC_SUSPEND 35
+#define LINUX_SIGRTMIN SIGRTMIN
+#define SIGNAL_SIGEXC_SUSPEND LINUX_SIGRTMIN
 static void sigexc_handler(int, struct linux_siginfo*, struct linux_ucontext*);
 static void sig_restorer(void) { _exit(2); }
 
@@ -91,11 +93,37 @@ static int current_rpc(void)
 	return in_atomic_rpc_for(getpid(), (int)syscall(__NR_gettid));
 }
 
+static int cancel_disabled;
+long sys_pthread_canceled(int action)
+{
+	assert(action == 2);
+	++cancel_disabled;
+	return 0;
+}
+
+int errno_linux_to_bsd(int err)
+{
+	return err;
+}
+
+static void disable_threadsignal(uint64_t faults)
+{
+	uint64_t original, empty = 0;
+	assert(!syscall(__NR_rt_sigprocmask, 2, &empty, &original, 8));
+	assert(sys_disable_threadsignal(0) == -ENOTSUP && !cancel_disabled && !current_mask());
+	assert(!sys_disable_threadsignal(1) && cancel_disabled == 1);
+	uint64_t mask = current_mask();
+	uint64_t async = (1ull << (SIGTERM-1)) | (1ull << (SIGUSR1-1)) | (1ull << (SIGHUP-1));
+	assert(!(mask & faults) && (mask & async) == async);
+	assert(!syscall(__NR_rt_sigprocmask, 2, &original, NULL, 8));
+}
+
 static void masks(void)
 {
 	uint64_t faults = (1ull << (SIGSEGV-1)) | (1ull << (SIGBUS-1)) | (1ull << (SIGILL-1)) |
 		(1ull << (SIGFPE-1)) | (1ull << (SIGTRAP-1)) | (1ull << (SIGSYS-1));
 	assert(linux_async_mask(~0ull) == ~faults);
+	disable_threadsignal(faults);
 	uint64_t inherited = (1ull << 59) | (1ull << (SIGBUS-1)), original;
 	assert(!syscall(__NR_rt_sigprocmask, 2, &inherited, &original, 8));
 	struct sigexc_rpc_save outer, inner;
@@ -252,6 +280,31 @@ static void rpc_capacity(void)
 	sigexc_atomic_rpc_postfork_child();
 }
 
+static void thread_lifetime(void)
+{
+	int tid = (int)syscall(__NR_gettid);
+	sigexc_thread_activate();
+	assert(sigexc_thread_ready(tid));
+	pid_t child = fork();
+	assert(child >= 0);
+	if (!child) {
+		sigexc_atomic_rpc_postfork_child();
+		assert(!sigexc_thread_ready(tid) && sigexc_thread_ready(getpid()));
+		sigexc_thread_retire();
+		assert(!sigexc_thread_ready(getpid()));
+		uint64_t mask = current_mask();
+		assert(linux_async_mask(mask) == mask);
+		assert(mask & (1ull << (SIGTERM - 1)));
+		assert(mask & (1ull << (LINUX_SIGRTMIN - 1)));
+		sigexc_thread_activate();
+		assert(sigexc_thread_ready(getpid()));
+		_exit(0);
+	}
+	int status;
+	assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+	assert(sigexc_thread_ready(tid));
+}
+
 static void frames(void)
 {
 	uintptr_t pairs[10][2], out[8], start = (uintptr_t)pairs;
@@ -277,7 +330,7 @@ static void frames(void)
 // path in a child. Returning would reenter the faulting instruction.
 static void sigexc_handler(int sig, struct linux_siginfo* info, struct linux_ucontext* ctxt)
 {
-	log_sigexc_fault(sig, info, ctxt);
+	log_sigexc_fault(sig, info, ctxt, sigexc_thread_ready(syscall(__NR_gettid)));
 	_exit(1);
 }
 
@@ -292,10 +345,22 @@ static void crash_child(int mode, int fd)
 	assert(!syscall(__NR_rt_sigaction, SIGSEGV, NULL, &action, 8));
 	assert((action.sa_flags & LINUX_SA_NODEFER) && linux_async_mask(action.sa_mask) == action.sa_mask);
 	struct sigexc_rpc_save saved;
+	// A new thread cannot use TSD or RPC until it has checked in.
+	int tid = (int)syscall(__NR_gettid);
+	assert(!sigexc_thread_ready(tid));
+	if (mode != 5) {
+		sigexc_thread_activate();
+		assert(sigexc_thread_ready(tid));
+	}
 	if (mode == 0) sigexc_rpc_begin(&saved);
 	if (mode == 1) xsim_arena_lock(&xsim_cons_spin, getpid());
 	if (mode == 2) set_guard_signal(SIGSEGV);
 	if (mode == 3) lock();
+	if (mode == 4) {
+		sigexc_thread_retire();
+		assert(!sigexc_thread_ready(tid));
+	}
+	if (mode >= 4) tsd_allowed = 0;
 	(void)*p;
 	_exit(3);
 }
@@ -305,12 +370,12 @@ static void capture(void)
 	struct linux_siginfo info = { .si_code = 1, .si_addr = (void*)0x1234 };
 	struct linux_ucontext ctxt = { .uc_mcontext.gregs = {.rip = 0xab, .rsp = 0x42}, .uc_sigmask = 1ull << 63 };
 	registered = 0;
-	log_sigexc_fault(SIGSEGV, &info, &ctxt);
+	log_sigexc_fault(SIGSEGV, &info, &ctxt, sigexc_thread_ready(syscall(__NR_gettid)));
 	registered = 1;
 	assert(writes > 2 && strstr(output, "XSIM_SIGEXC_FAULT pid=") && strstr(output, " tid="));
 	assert(strstr(output, " sig=11 si_code=1 si_addr=0x1234 rip=0xab rsp=0x42 rbp=0x0"));
 	assert(strstr(output, " ucontext_sigmask=0x8000000000000000 in_atomic_rpc=0 vm_lock=0\n"));
-	for (int mode = 0; mode < 4; mode++) {
+	for (int mode = 0; mode < 6; mode++) {
 		int fds[2];
 		assert(!pipe(fds));
 		pid_t child = fork();
@@ -353,8 +418,9 @@ int main(void)
 	tsd_access();
 	concurrent_rpc();
 	rpc_capacity();
+	thread_lifetime();
 	frames();
 	capture();
 	altstack();
-	puts("signal: masks, TSD, concurrent RPC, fork, overflow, frames, capture and altstack passed");
+	puts("signal: masks, disable_threadsignal, TSD, concurrent RPC, fork, overflow, frames, startup, teardown, capture and altstack passed");
 }

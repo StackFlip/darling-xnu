@@ -19,8 +19,11 @@ long sys_disable_threadsignal(int disable)
 	if (!disable)
 		return -ENOTSUP;
 
-	sigset_t set = ~0;
-	
+	// Suppress asynchronous delivery while keeping Mach faults observable.
+	// This mask uses BSD numbers until sys_sigprocmask converts it.
+	sigset_t set = ~(sigmask(SIGSEGV) | sigmask(SIGBUS) | sigmask(SIGILL) |
+		sigmask(SIGFPE) | sigmask(SIGTRAP) | sigmask(SIGSYS));
+
 	// Disable cancelation
 	sys_pthread_canceled(2);
 

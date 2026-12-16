@@ -12,7 +12,7 @@ cd "$emu"
 build_test() {
     "${CC:-clang}" -std=gnu11 -O2 -g -Wall -Wextra -Werror -pthread -fsanitize=undefined \
         -fno-sanitize-recover=all -I"$work" -Ixsim -Isrc/linux_premigration/signal \
-        "$here/wave3-$1.c" -o "$work/$1"
+        "$here/wave3-$1.c" "${@:2}" -o "$work/$1"
     (cd "$work" && ulimit -c 0 && timeout 15 "./$1")
 }
 sig=src/linux_premigration/signal/sigexc.c
@@ -27,7 +27,19 @@ sed -n '/^struct lock_token {/,/^static int copy_memory(/{ /^static int copy_mem
     /^struct xsim_arena_spin {/,/^static struct xsim_arena_spin xsim_cons_spin;/p;
     /^int xsim_vm_lock_held(/,/^}/p; /^static uint64_t xsim_arena_lock(/,/^}/p;
     /^static void xsim_arena_unlock(/,/^}/p' xsim/anonymous_vm.c > "$work/arena.inc"
-build_test signal
+# Compile the BSD entry point and both conversions with guest signal
+# numbers, isolated from the host signal.h used by the test process.
+mkdir -p "$work/bsd/sys"
+{
+    echo 'typedef unsigned int sigset_t;'
+    sed -n '/^#define SIG[A-Z0-9]*[[:space:]]\+[0-9]\+\b/p; /^#define SIG_BLOCK /p; /^#define sigmask(/p' \
+        "$here/../../bsd/sys/signal.h"
+} > "$work/bsd/sys/signal.h"
+for file in src/conversion/signal/duct_signals.c src/xnu_syscall/bsd/impl/{signal/sigprocmask,bsdthread/disable_threadsignal}.c; do
+    "${CC:-clang}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all \
+        -Ulinux -I"$work/bsd" -I"$work" -c "$file" -o "$work/${file##*/}.o"
+done
+build_test signal "$work"/*.c.o
 sed -n '/^enum { MAX_WORKERS=/,/^static struct xsim_workqueue_config configuration;/p;
     /^static int constrained_priority(/,/^}/p; /^static void \*worker(/,/^}/p' xsim/workqueue.c > "$work/worker.inc"
 build_test worker

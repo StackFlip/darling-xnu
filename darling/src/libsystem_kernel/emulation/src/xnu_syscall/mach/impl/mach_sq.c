@@ -73,6 +73,11 @@ bool mach_sq_defer_signal(int linux_signum, const struct linux_siginfo* info)
 	return false;
 }
 
+uint32_t mach_sq_exec_generation(int pid)
+{
+	return 0;
+}
+
 void mach_sq_postfork_child(void)
 {
 }
@@ -228,6 +233,28 @@ void mach_sq_prepare(void)
 #if defined(__x86_64__)
 static void scan_postfork(void);
 #endif
+
+// The server creates a fresh task on exec as well as fork. Read the
+// identity from a single token publication. Never spin in a signal handler.
+uint32_t mach_sq_exec_generation(int pid)
+{
+	if (pid <= 0 || !sq_ready() || pid != sq_pid)
+		return 0;
+	const dsq_s_header_t* header = &sq_view.s->hdr;
+	uint32_t seq = __atomic_load_n(&header->token_seq, __ATOMIC_ACQUIRE);
+	if (seq & 1)
+		return 0;
+	uint32_t gen = __atomic_load_n(&header->token_gen, __ATOMIC_RELAXED);
+	const dsq_token_entry_t* entry = &header->tokens[gen % DSQ_TOKEN_HISTORY];
+	if (__atomic_load_n(&entry->gen, __ATOMIC_RELAXED) != gen)
+		return 0;
+	uint32_t owner = __atomic_load_n(&entry->audit_token[5], __ATOMIC_RELAXED);
+	uint32_t version = __atomic_load_n(&entry->audit_token[7], __ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	if (owner != (uint32_t)pid || __atomic_load_n(&header->token_seq, __ATOMIC_RELAXED) != seq)
+		return 0;
+	return version;
+}
 
 void mach_sq_postfork_child(void)
 {

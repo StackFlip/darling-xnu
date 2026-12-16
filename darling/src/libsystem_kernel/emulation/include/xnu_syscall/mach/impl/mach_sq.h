@@ -43,6 +43,9 @@ void mach_sq_scan_end(void);
 static inline void mach_sq_scan_end(void) {}
 #endif
 
+// The calling task's published audit pidversion, or zero without a stable identity.
+uint32_t mach_sq_exec_generation(int pid);
+
 // in the child of a fork: the region was not inherited
 void mach_sq_postfork_child(void);
 

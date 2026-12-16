@@ -17,6 +17,7 @@
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/host_platform.h>
 
+#include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
 #include <xsim_rpc_features.h>
 
 #ifndef isdigit
@@ -254,6 +255,57 @@ done:
 	return ret;
 }
 
+// Cache only complete, nonempty paths in server form. A name query may
+// truncate a hit, but must never publish a truncated path to proc_pidinfo.
+static struct {
+	int busy, pid;
+	uint32_t version;
+	unsigned long length;
+	char path[4096];
+} executable;
+
+void darling_path_postfork_child(void)
+{
+	executable.version = 0;
+	__atomic_store_n(&executable.busy, 0, __ATOMIC_RELEASE);
+}
+
+static bool path_try_lock(void)
+{
+	int idle = 0;
+	return __atomic_compare_exchange_n(&executable.busy, &idle, 1, false,
+		__ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+
+int darling_executable_path(int pid, char* path, unsigned long capacity)
+{
+	uint64_t length = 0;
+	uint32_t version = pid == __darling_fast_getpid() ? mach_sq_exec_generation(pid) : 0;
+	if (version && path_try_lock()) {
+		bool hit = executable.pid == pid && executable.version == version;
+		if (hit && capacity) {
+			unsigned long n = executable.length < capacity ? executable.length : capacity - 1;
+			memcpy(path, executable.path, n);
+			path[n] = 0;
+		}
+		__atomic_store_n(&executable.busy, 0, __ATOMIC_RELEASE);
+		if (hit)
+			return 0;
+	}
+
+	// A nested signal must be able to make its own query during this RPC.
+	int result = dserver_rpc_get_executable_path(pid, path, capacity, &length);
+	if (!result && version && length && length < capacity && length < sizeof(executable.path) &&
+			path[0] && !path[length] && mach_sq_exec_generation(pid) == version && path_try_lock()) {
+		executable.pid = pid;
+		executable.version = version;
+		executable.length = length;
+		memcpy(executable.path, path, length + 1);
+		__atomic_store_n(&executable.busy, 0, __ATOMIC_RELEASE);
+	}
+	return result;
+}
+
 static const char* path_basename(const char* path)
 {
 	const char* base = path;
@@ -267,13 +319,12 @@ static const char* path_basename(const char* path)
 bool darling_process_name(int pid, char* out, unsigned long size)
 {
 	char path[1024];
-	uint64_t fullLength = 0;
 	const char* base = "";
 
 	if (size == 0)
 		return false;
 	// The Mach-O executable darlingserver recorded for the process (inherited by forked children)...
-	if (dserver_rpc_get_executable_path(pid, path, sizeof(path), &fullLength) != 0)
+	if (darling_executable_path(pid, path, sizeof(path)) != 0)
 		return false; // darlingserver does not know it: host process or already gone
 	path[sizeof(path) - 1] = '\0';
 	base = path_basename(path);

@@ -10,6 +10,10 @@ const char* next_stat_elem(char** buf);
 void skip_stat_elems(char** buf, int count);
 bool proc_start_time(uint64_t starttime, uint64_t* sec, uint64_t* usec);
 
+// Return the raw server path. Each caller applies its own path conversion.
+int darling_executable_path(int pid, char* path, unsigned long capacity);
+void darling_path_postfork_child(void);
+
 // The macOS process name: the basename of the process's executable, truncated to
 // fit `size` (a NUL is always written). Returns false when no name is known
 // (e.g. host processes) so KERN_PROC_* omits them.

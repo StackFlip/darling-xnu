@@ -19,6 +19,7 @@
 #include <darling/emulation/common/guarded/table.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/nofile_limit.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_proc.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bpf/bpf_device.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/aio/aio.h>
@@ -67,8 +68,11 @@ long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 	{
 		// in the child
 		__darling_postfork_pid_tid();
-		psynch_inproc_postfork_child(&psynch_sigmask);
+		// Drop the parent's identity and DONTFORK mappings before
+		// psynch restores the mask and a handler can query its path.
 		mach_sq_postfork_child();
+		darling_path_postfork_child();
+		psynch_inproc_postfork_child(&psynch_sigmask);
 
 		/* release the maximum-protection table lock if another, now-gone
 		 * thread held it when we forked (see mman.c). */

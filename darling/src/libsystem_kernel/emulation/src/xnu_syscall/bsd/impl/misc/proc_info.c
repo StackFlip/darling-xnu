@@ -1621,9 +1621,7 @@ static long _proc_pidinfo_pathinfo(int32_t pid, void* buffer, int32_t bufsize)
 
 	struct vchroot_unexpand_args args;
 	args.path[0] = '\0';
-	uint64_t fullLength = 0;
-
-	int rv = dserver_rpc_get_executable_path(pid, args.path, sizeof(args.path), &fullLength);
+	int rv = darling_executable_path(pid, args.path, sizeof(args.path));
 
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);

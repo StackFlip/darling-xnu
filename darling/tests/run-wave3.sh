@@ -30,3 +30,9 @@ build_test signal
 sed -n '/^enum { MAX_WORKERS=/,/^static struct xsim_workqueue_config configuration;/p;
     /^static int constrained_priority(/,/^}/p; /^static void \*worker(/,/^}/p' xsim/workqueue.c > "$work/worker.inc"
 build_test worker
+sed -n '/^uint32_t mach_sq_exec_generation(/,/^}/p' src/xnu_syscall/mach/impl/mach_sq.c |
+    sed '1,/^}/d' > "$work/path.inc"
+sed -n '/^\/\/ Cache only complete/,/^bool read_string(/{ /^bool read_string(/!p; }' \
+    src/xnu_syscall/bsd/helper/misc/sysctl_proc.c >> "$work/path.inc"
+sed -n '/^static long _proc_pidinfo_pathinfo(.*)$/,/^}/p' src/xnu_syscall/bsd/impl/misc/proc_info.c >> "$work/path.inc"
+build_test path

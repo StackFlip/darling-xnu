@@ -72,7 +72,7 @@ void sigrt_handler(int signum, struct linux_siginfo* info, struct linux_ucontext
 
 // Each thread's state for running handlers off Darling's alternate stack. It sits right below that
 // stack (in memory the stack's allocation reserves for it) and is found through the thread's
-// __PTK_DARLING_SIGEXC_SIGNAL slot, which it shares with the fault guard's signal number.
+// __PTK_DARLING_SIGEXC_SIGNAL slot. Only alternate-stack state uses this slot.
 struct sigexc_thread_state
 {
 	// Darling's alternate stack of this thread
@@ -84,7 +84,6 @@ struct sigexc_thread_state
 };
 #define SIGEXC_STATE_SIZE 64
 _Static_assert(sizeof(struct sigexc_thread_state) <= SIGEXC_STATE_SIZE, "state must fit its reserve");
-#define SIGEXC_SLOT_SIGNAL_MASK ((uintptr_t)(SIGEXC_STATE_SIZE - 1))
 
 #if SIGALTSTACK_GUARD
 // The guard is one page, and mprotect needs its address page-aligned. A static array's
@@ -97,13 +96,6 @@ static char sigexc_altstack[SIGEXC_GUARD_RESERVE + SIGEXC_STATE_SIZE + SIGEXC_ST
 static char sigexc_altstack[SIGEXC_STATE_SIZE + SIGEXC_STACK_SIZE] __attribute__((aligned(SIGEXC_STATE_SIZE)));
 #endif
 size_t default_sigaltstack_size = SIGEXC_STACK_SIZE;
-
-static uintptr_t sigexc_slot(void)
-{
-	if (!bsdthread_registered())
-		return 0;
-	return (uintptr_t) _pthread_getspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL);
-}
 
 // A joiner can unmap the caller's TSD before the wake RPC returns.
 // Keep ownership entirely in process storage, including during startup.
@@ -208,6 +200,45 @@ static void sigexc_thread_activate(void)
 		atomic_fetch_or_explicit(&ready_threads[tid / 32], 1u << (tid % 32), memory_order_relaxed);
 }
 
+// A joiner can unmap the pthread_t addressed by %gs before retirement.
+// Index by Linux TID and tag each word with the PID so even a pre-hook
+// child ignores inherited guards. The low byte holds the outer signal and
+// the fault reentry bit. Only the owning thread writes its entry.
+// Reserve the full TID range without committing pages for idle threads.
+// Track touched blocks so fork need not scan the entire 16 MiB array.
+enum { SIGEXC_FAULT_ACTIVE = 0x80, SIGEXC_GUARD_BLOCK = 1024 };
+static _Atomic unsigned signal_guards[SIGEXC_TID_LIMIT];
+static _Atomic unsigned guard_blocks[SIGEXC_TID_LIMIT / SIGEXC_GUARD_BLOCK];
+
+static int guard_for(unsigned pid, unsigned tid)
+{
+	// Fail closed if the host ever extends the Linux PID range.
+	if (tid >= SIGEXC_TID_LIMIT || pid >= SIGEXC_TID_LIMIT)
+		return SIGEXC_FAULT_ACTIVE;
+	unsigned state = atomic_load_explicit(&signal_guards[tid], memory_order_relaxed);
+	return (state >> 8) == pid ? (int)(state & 0xff) : 0;
+}
+
+static int guard_signal(void)
+{
+	return guard_for(LINUX_SYSCALL0(__NR_getpid), LINUX_SYSCALL0(__NR_gettid));
+}
+
+static void set_guard_for(unsigned pid, unsigned tid, int state)
+{
+	if (tid >= SIGEXC_TID_LIMIT || pid >= SIGEXC_TID_LIMIT)
+		return;
+	if (state)
+		atomic_store_explicit(&guard_blocks[tid / SIGEXC_GUARD_BLOCK], 1, memory_order_relaxed);
+	unsigned value = state ? (pid << 8) | (unsigned)state : 0;
+	atomic_store_explicit(&signal_guards[tid], value, memory_order_relaxed);
+}
+
+static void set_guard_signal(int state)
+{
+	set_guard_for(state ? LINUX_SYSCALL0(__NR_getpid) : 0, LINUX_SYSCALL0(__NR_gettid), state);
+}
+
 void sigexc_thread_retire(void)
 {
 	// Close the window before the loader takes over, including signals
@@ -216,13 +247,26 @@ void sigexc_thread_retire(void)
 	if (LINUX_SYSCALL(__NR_rt_sigprocmask, 2, &mask, NULL, sizeof(mask)))
 		__builtin_trap();
 	unsigned tid = LINUX_SYSCALL0(__NR_gettid);
-	if (tid < SIGEXC_TID_LIMIT)
+	if (tid < SIGEXC_TID_LIMIT) {
 		atomic_fetch_and_explicit(&ready_threads[tid / 32], ~(1u << (tid % 32)), memory_order_relaxed);
+		if (atomic_load_explicit(&signal_guards[tid], memory_order_relaxed))
+			atomic_store_explicit(&signal_guards[tid], 0, memory_order_relaxed);
+	}
 }
 
 void sigexc_atomic_rpc_postfork_child(void)
 {
-	// Only the caller survived. Avoid dirtying untouched bitmap pages.
+	// Only the caller survived. Skip untouched guard blocks and bitmap pages.
+	for (unsigned i = 0; i < SIGEXC_TID_LIMIT / SIGEXC_GUARD_BLOCK; ++i) {
+		if (!atomic_load_explicit(&guard_blocks[i], memory_order_relaxed))
+			continue;
+		for (unsigned j = 0; j < SIGEXC_GUARD_BLOCK; ++j) {
+			unsigned tid = i * SIGEXC_GUARD_BLOCK + j;
+			if (atomic_load_explicit(&signal_guards[tid], memory_order_relaxed))
+				atomic_store_explicit(&signal_guards[tid], 0, memory_order_relaxed);
+		}
+		atomic_store_explicit(&guard_blocks[i], 0, memory_order_relaxed);
+	}
 	for (unsigned i = 0; i < SIGEXC_TID_LIMIT / 32; ++i)
 		if (atomic_load_explicit(&ready_threads[i], memory_order_relaxed))
 			atomic_store_explicit(&ready_threads[i], 0, memory_order_relaxed);
@@ -235,35 +279,23 @@ void sigexc_atomic_rpc_postfork_child(void)
 	atomic_store_explicit(&rpc_overflow, 0, memory_order_relaxed);
 }
 
-static int guard_signal(void)
-{
-	return (int) (sigexc_slot() & SIGEXC_SLOT_SIGNAL_MASK);
-}
-
-static void set_guard_signal(int linux_signum)
-{
-	if (!bsdthread_registered())
-		return;
-	_pthread_setspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL,
-			(void*) ((sigexc_slot() & ~SIGEXC_SLOT_SIGNAL_MASK) | (uintptr_t) linux_signum));
-}
-
 // Recorded for a thread that has no alternate stack of Darling's (its allocation failed), so that a
 // stack the application installs later is never taken for Darling's.
-static struct sigexc_thread_state sigexc_no_altstack __attribute__((aligned(SIGEXC_STATE_SIZE)));
+static struct sigexc_thread_state sigexc_no_altstack;
 
 // The state as recorded so far: NULL before the first change, or &sigexc_no_altstack.
 static struct sigexc_thread_state* recorded_state(void)
 {
-	return (struct sigexc_thread_state*) (sigexc_slot() & ~SIGEXC_SLOT_SIGNAL_MASK);
+	if (!bsdthread_registered())
+		return NULL;
+	return (struct sigexc_thread_state*) _pthread_getspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL);
 }
 
 static void record_state(struct sigexc_thread_state* state)
 {
 	if (!bsdthread_registered())
 		return;
-	_pthread_setspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL,
-			(void*)((uintptr_t)state | (sigexc_slot() & SIGEXC_SLOT_SIGNAL_MASK)));
+	_pthread_setspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL, state);
 }
 
 // The thread's state, recorded the first time Darling's alternate stack is about to change (the
@@ -461,6 +493,16 @@ struct app_handler_call
 	uintptr_t sp;
 };
 
+// The application may intentionally handle nested faults. Lift both guards
+// only for the callback, keeping TSD and alternate-stack setup protected.
+static void call_app_handler(int signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
+{
+	int saved = guard_signal();
+	set_guard_signal(0);
+	handler_linux_to_bsd(signum, info, ctxt);
+	set_guard_signal(saved);
+}
+
 // Runs the application's handler on the interrupted stack while sigexc_handler's frames stay on the
 // alternate stack. Asynchronous signals are blocked on the way in and out. A signal arriving while the handler
 // runs must not be delivered on top of those frames, so the alternate stack is taken away for the time
@@ -479,7 +521,7 @@ static void run_app_handler_off_altstack(void* arg)
 	}
 
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &call->mask, NULL, sizeof(linux_sigset_t));
-	handler_linux_to_bsd(call->linux_signum, call->info, call->ctxt);
+	call_app_handler(call->linux_signum, call->info, call->ctxt);
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &all, NULL, sizeof(linux_sigset_t));
 
 	if (state != NULL && !(state->parked.ss_flags & LINUX_SS_DISABLE))
@@ -513,7 +555,7 @@ void sigexc_run_app_handler(int linux_signum, struct linux_siginfo* info, struct
 		sigexc_call_on_stack(stack, run_app_handler_off_altstack, &call);
 	}
 	else
-		handler_linux_to_bsd(linux_signum, info, ctxt);
+		call_app_handler(linux_signum, info, ctxt);
 
 	if (ctxt != NULL)
 		keep_current_altstack(ctxt);
@@ -1183,11 +1225,42 @@ static bool emulate_arm64_sigsegv_tpidrro(const struct linux_siginfo* info, stru
 }
 #endif
 
-static void log_sigexc_fault(int signum, const struct linux_siginfo* info, const struct linux_ucontext* ctxt, bool ready)
+static void terminate_fault(int signum, int pid, int tid)
 {
-	if (!info || !ctxt || (signum != LINUX_SIGABRT && !linux_fault_signal(signum)))
-		return;
+	struct linux_sigaction action = {0}; // SIG_DFL
+	linux_sigset_t bit = 1ull << (signum - 1);
+	if (!LINUX_SYSCALL(__NR_rt_sigaction, signum, &action, NULL, sizeof(bit)) &&
+			!LINUX_SYSCALL(__NR_rt_sigprocmask, 1, &bit, NULL, sizeof(bit)))
+		LINUX_SYSCALL(__NR_tgkill, pid, tid, signum);
+	LINUX_SYSCALL(__NR_exit_group, 128 + signum);
+}
 
+// Claim the fault before reading the interrupted context, including during
+// register emulation. Keep it claimed through the rest of signal delivery.
+// Return false when emulation has already handled the signal.
+static bool log_sigexc_fault(int signum, const struct linux_siginfo* info, struct linux_ucontext* ctxt,
+		bool ready, int* previous)
+{
+	int pid = LINUX_SYSCALL0(__NR_getpid);
+	int tid = LINUX_SYSCALL0(__NR_gettid);
+	int outer = guard_for(pid, tid);
+	bool fault = signum == LINUX_SIGABRT || linux_fault_signal(signum);
+	if (fault && (outer & SIGEXC_FAULT_ACTIVE)) {
+		terminate_fault(signum, pid, tid);
+		return false;
+	}
+	*previous = outer;
+	set_guard_for(pid, tid, (outer ? outer : signum) | (fault ? SIGEXC_FAULT_ACTIVE : 0));
+	if (!fault || !info || !ctxt)
+		return true;
+
+#if defined(__aarch64__) || defined(__arm64__)
+	// Consume the emulated register reads before RPC and Mach exception delivery.
+	if (ready && signum == LINUX_SIGILL && emulate_arm64_sigill(info, ctxt))
+		return false;
+	if (ready && signum == LINUX_SIGSEGV && emulate_arm64_sigsegv_tpidrro(info, ctxt))
+		return false;
+#endif
 	const struct linux_gregset* regs = &ctxt->uc_mcontext.gregs;
 #if defined(__x86_64__)
 	uintptr_t pc = regs->rip, sp = regs->rsp, fp = regs->rbp;
@@ -1198,8 +1271,6 @@ static void log_sigexc_fault(int signum, const struct linux_siginfo* info, const
 #elif defined(__ppc__)
 	uintptr_t pc = regs->srr0, sp = regs->r[1], fp = 0;
 #endif
-	int pid = LINUX_SYSCALL0(__NR_getpid);
-	int tid = LINUX_SYSCALL0(__NR_gettid);
 	int rpc = in_atomic_rpc_for(pid, tid), vm = 0;
 #ifndef VARIANT_DYLD
 	extern int xsim_vm_lock_held(uint64_t owner);
@@ -1225,29 +1296,28 @@ static void log_sigexc_fault(int signum, const struct linux_siginfo* info, const
 	fault_write(&line);
 
 	// Never enter the server, VM allocator or diagnostic printf on this path.
-	if (is_thread_fault(signum, info) && (!ready || rpc || vm || guard_signal())) {
-		struct linux_sigaction action = {0};
-		linux_sigset_t bit = 1ull << (signum - 1);
-		if (!LINUX_SYSCALL(__NR_rt_sigaction, signum, &action, NULL, sizeof(bit)) &&
-				!LINUX_SYSCALL(__NR_rt_sigprocmask, 1, &bit, NULL, sizeof(bit)))
-			LINUX_SYSCALL(__NR_tgkill, pid, tid, signum);
-		LINUX_SYSCALL(__NR_exit_group, 128 + signum);
+	if (is_thread_fault(signum, info) && (!ready || rpc || vm || outer)) {
+		terminate_fault(signum, pid, tid);
+		return false;
 	}
+	return true;
 }
+
+static void sigexc_deliver_signal(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt, bool ready);
 
 void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
 {
 	// Only the six fault signals can arrive across the loader transition.
 	// Other signals resume normally when the loader restores the guest mask.
 	bool ready = !linux_fault_signal(linux_signum) || sigexc_thread_ready(LINUX_SYSCALL0(__NR_gettid));
-#if defined(__aarch64__) || defined(__arm64__)
-	// Consume the emulated register reads before RPC and Mach exception delivery.
-	if (ready && linux_signum == LINUX_SIGILL && info && ctxt && emulate_arm64_sigill(info, ctxt))
-		return;
-	if (ready && linux_signum == LINUX_SIGSEGV && emulate_arm64_sigsegv_tpidrro(info, ctxt))
-		return;
-#endif
-	log_sigexc_fault(linux_signum, info, ctxt, ready);
+	int previous = 0;
+	if (log_sigexc_fault(linux_signum, info, ctxt, ready, &previous))
+		sigexc_deliver_signal(linux_signum, info, ctxt, ready);
+	set_guard_signal(previous);
+}
+
+static void sigexc_deliver_signal(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt, bool ready)
+{
 	if (!ready) {
 		// A fault signal number can also be sent asynchronously.
 		handle_signal_without_server(linux_signum, info, ctxt);
@@ -1256,12 +1326,6 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 	// Only asynchronous delivery may wait for the shared queue wake.
 	if (!is_thread_fault(linux_signum, info) && mach_sq_defer_signal(linux_signum, info))
 		return;
-	// Faults during delivery have already been reported and terminated.
-	// Benign nested signals retain the outer guard.
-	int in_sigexc_handler_signal = guard_signal();
-	if (!in_sigexc_handler_signal)
-		set_guard_signal(linux_signum);
-
 	if (ctxt != NULL)
 		sigexc_unpark_abandoned_altstack(ctxt);
 
@@ -1269,7 +1333,6 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 
 	if (status != 0) {
 		handle_signal_without_server(linux_signum, info, ctxt);
-		set_guard_signal(in_sigexc_handler_signal);
 		return;
 	}
 
@@ -1387,16 +1450,7 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 			if (!(sig_flags[linux_signum] & BSD_SA_NODEFER))
 				set |= (1ull << (linux_signum-1));
 
-			// The guard covers only Darling's own handler code. The
-			// application's handler may fault on purpose (and handle that
-			// fault with its own SIGSEGV handler), as it can on macOS, so
-			// lift the guard while it runs and put it back afterwards.
-			int lifted_guard_signal = guard_signal();
-			set_guard_signal(0);
-
 			sigexc_run_app_handler(linux_signum, info, ctxt, &set);
-
-			set_guard_signal(lifted_guard_signal);
 		}
 		else
 		{
@@ -1446,9 +1500,6 @@ out:
 		__simple_printf("*** dserver_rpc_interrupt_exit failed with code %d ***\n", status);
 		__simple_abort();
 	}
-
-	// Clear the outermost guard, retaining it when a benign nested signal returns.
-	set_guard_signal(in_sigexc_handler_signal);
 }
 
 #define DUMPREG(regname) kern_printf("sigexc:   " #regname ": 0x%llx\n", regs->regname);

@@ -17,11 +17,13 @@ build_test() {
 }
 build_test ulock xsim/ulock.c
 sig=src/linux_premigration/signal/sigexc.c
-sed -n '/^struct sigexc_thread_state$/,/^#define SIGEXC_SLOT_SIGNAL_MASK/p;
-    /^static uintptr_t sigexc_slot(/,/^static struct sigexc_thread_state[*] thread_state(/{ /^static struct sigexc_thread_state[*] thread_state(/!p; }
+sed -n '/^struct sigexc_thread_state$/,/^_Static_assert(sizeof(struct sigexc_thread_state)/p;
+    /^enum { RPC_SLOT_COUNT =/,/^static struct sigexc_thread_state[*] thread_state(/{ /^static struct sigexc_thread_state[*] thread_state(/!p; }
+    /^static void call_app_handler(/,/^}/p;
     /^unsigned long sigexc_handlers_run(/,/^}/p;
     /^static void install_sigexc_handler(/,/^}/p;
-    /^static bool is_thread_fault(/,/^}/p; /^static void log_sigexc_fault(/,/^}/p;
+    /^static bool is_thread_fault(/,/^}/p; /^static void terminate_fault(/,/^}/p;
+    /^static bool log_sigexc_fault(/,/^}/p; /^void sigexc_handler(/,/^}/p;
     /^static void altstack_error(/,/^}/p; /^static bool install_altstack(/,/^}/p;
     /^void sigexc_thread_setup(/,/^}/p' "$sig" > "$work/signal.inc"
 sed -n '/^struct lock_token {/,/^static int copy_memory(/{ /^static int copy_memory(/!p; }

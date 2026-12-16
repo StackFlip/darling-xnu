@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 #undef __sigset_t_defined
 #undef linux
@@ -30,7 +31,10 @@
 static void sigexc_handler(int, struct linux_siginfo*, struct linux_ucontext*);
 static void sig_restorer(void) { _exit(2); }
 
-static int real_write;
+static int real_write, fake_tid;
+static volatile char* fault_page;
+static volatile sig_atomic_t crash_mode;
+enum { FAULT_IN_WRITE = 6, FAULT_IN_DELIVERY, FAULT_FALLBACK };
 static char output[2048], storage[65536];
 static size_t written;
 static int writes, fail_map, fail_protect, fail_install, released, installed, registered;
@@ -54,10 +58,13 @@ static struct object { int pid, fixed_anon, size, named; } objects[1];
 #define xsim_fast_tid() syscall(__NR_gettid)
 #define xsim_syscall(n,a,b,c,d,e,f) linux_syscall(a,b,c,d,e,f,n)
 #include "arena.inc"
+static void sigexc_deliver_signal(int, struct linux_siginfo*, struct linux_ucontext*, bool);
 #include "signal.inc"
 
 long linux_syscall(long a, long b, long c, long d, long e, long f, int nr)
 {
+	if (nr == __NR_gettid && fake_tid)
+		return fake_tid;
 	if (nr == __NR_sigaltstack) {
 		struct linux_stack* stack = (void*)a;
 		assert(stack->ss_sp == storage + SIGEXC_THREAD_GUARD + SIGEXC_STATE_SIZE);
@@ -65,6 +72,12 @@ long linux_syscall(long a, long b, long c, long d, long e, long f, int nr)
 		++installed;
 		return fail_install ? -ENOMEM : 0;
 	}
+	if (nr == __NR_write && crash_mode == FAULT_IN_WRITE) {
+		crash_mode = 0;
+		(void)*fault_page;
+	}
+	if (nr == __NR_tgkill && crash_mode == FAULT_FALLBACK)
+		return -EPERM;
 	if (nr == __NR_write && !real_write) {
 		assert(a == 2);
 		if (!writes++)
@@ -164,8 +177,9 @@ static void tsd_access(void)
 	assert(test_slot == SIGBUS);
 
 	registered = 1;
-	tsd_allowed = 1;
+	assert(guard_signal() == SIGSEGV);
 	set_guard_signal(35);
+	tsd_allowed = 1;
 	record_state(&sigexc_no_altstack);
 	assert(guard_signal() == 35 && recorded_state() == &sigexc_no_altstack);
 	tsd_allowed = 0;
@@ -174,6 +188,9 @@ static void tsd_access(void)
 	sigexc_rpc_end(&saved);
 	tsd_allowed = 1;
 	assert(guard_signal() == 35 && recorded_state() == &sigexc_no_altstack);
+	tsd_allowed = 0;
+	set_guard_signal(0);
+	assert(!guard_signal() && test_slot == (uintptr_t)&sigexc_no_altstack);
 	test_slot = 0;
 }
 
@@ -191,6 +208,9 @@ static void* rpc_worker(void* arg)
 {
 	int* tid = arg;
 	*tid = (int)syscall(__NR_gettid);
+	int sig = 32 + (int)(tid - tids);
+	assert(!guard_signal());
+	set_guard_signal(sig);
 	struct sigexc_rpc_save outer, inner;
 	sigexc_rpc_begin(&outer);
 	rendezvous();
@@ -201,6 +221,9 @@ static void* rpc_worker(void* arg)
 	rendezvous();
 	sigexc_rpc_end(&outer);
 	assert(!current_rpc());
+	assert(guard_signal() == sig);
+	sigexc_thread_retire();
+	assert(!guard_signal());
 	return NULL;
 }
 
@@ -212,7 +235,7 @@ static void concurrent_rpc(void)
 	for (int i = 0; i < THREADS; ++i)
 		assert(!pthread_create(&threads[i], NULL, rpc_worker, &tids[i]));
 	rendezvous();
-	assert(!current_rpc());
+	assert(!current_rpc() && !guard_signal());
 	for (int i = 0; i < THREADS; ++i)
 		assert(in_atomic_rpc_for(getpid(), tids[i]));
 	rendezvous();
@@ -280,18 +303,59 @@ static void rpc_capacity(void)
 	sigexc_atomic_rpc_postfork_child();
 }
 
+void handler_linux_to_bsd(int sig, struct linux_siginfo* info, void* ctxt)
+{
+	assert(sig == SIGBUS && !info && !ctxt);
+	assert(!guard_signal());
+}
+
+static void guard_capacity(void)
+{
+	tsd_allowed = 0;
+	// Direct indexing covers every Linux TID without probing or eviction.
+	for (int i = 1; i <= RPC_SLOT_COUNT + 1; ++i) {
+		fake_tid = i;
+		set_guard_signal(32 + i % 32);
+	}
+	fake_tid = SIGEXC_TID_LIMIT - 1;
+	set_guard_signal(SIGBUS | SIGEXC_FAULT_ACTIVE);
+	call_app_handler(SIGBUS, NULL, NULL);
+	assert(guard_signal() == (SIGBUS | SIGEXC_FAULT_ACTIVE));
+	assert(!guard_for(getpid() == 1 ? 2 : 1, fake_tid));
+	fake_tid = SIGEXC_TID_LIMIT;
+	set_guard_signal(SIGILL);
+	assert(guard_signal() == SIGEXC_FAULT_ACTIVE);
+	--fake_tid;
+	assert(guard_signal() == (SIGBUS | SIGEXC_FAULT_ACTIVE));
+	set_guard_signal(0);
+	for (int i = 1; i <= RPC_SLOT_COUNT + 1; ++i) {
+		fake_tid = i;
+		assert(guard_signal() == 32 + i % 32);
+		set_guard_signal(0);
+	}
+	fake_tid = 0;
+}
+
 static void thread_lifetime(void)
 {
 	int tid = (int)syscall(__NR_gettid);
 	sigexc_thread_activate();
 	assert(sigexc_thread_ready(tid));
+	tsd_allowed = 0;
+	set_guard_signal(SIGBUS | SIGEXC_FAULT_ACTIVE);
+	int parent = getpid();
 	pid_t child = fork();
 	assert(child >= 0);
 	if (!child) {
+		assert(!guard_signal() && !guard_for(getpid(), tid));
+		assert(guard_for(parent, tid) == (SIGBUS | SIGEXC_FAULT_ACTIVE));
+		set_guard_signal(SIGILL | SIGEXC_FAULT_ACTIVE);
 		sigexc_atomic_rpc_postfork_child();
+		assert(!guard_signal() && !guard_for(parent, tid));
 		assert(!sigexc_thread_ready(tid) && sigexc_thread_ready(getpid()));
+		set_guard_signal(SIGTRAP | SIGEXC_FAULT_ACTIVE);
 		sigexc_thread_retire();
-		assert(!sigexc_thread_ready(getpid()));
+		assert(!guard_signal() && !sigexc_thread_ready(getpid()));
 		uint64_t mask = current_mask();
 		assert(linux_async_mask(mask) == mask);
 		assert(mask & (1ull << (SIGTERM - 1)));
@@ -303,6 +367,8 @@ static void thread_lifetime(void)
 	int status;
 	assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
 	assert(sigexc_thread_ready(tid));
+	assert(guard_signal() == (SIGBUS | SIGEXC_FAULT_ACTIVE));
+	set_guard_signal(0);
 }
 
 static void frames(void)
@@ -326,20 +392,26 @@ static void frames(void)
 	assert(!munmap(p, page * 2));
 }
 
-// Use the production action, machine context, masks, logger and fatal
-// path in a child. Returning would reenter the faulting instruction.
-static void sigexc_handler(int sig, struct linux_siginfo* info, struct linux_ucontext* ctxt)
+// Keep the real signal entry and logging code. Fault at the first point
+// where normal delivery could consult an already unmapped pthread_t.
+static void sigexc_deliver_signal(int sig, struct linux_siginfo* info, struct linux_ucontext* ctxt, bool ready)
 {
-	log_sigexc_fault(sig, info, ctxt, sigexc_thread_ready(syscall(__NR_gettid)));
-	_exit(1);
+	assert(ready && sig == SIGSEGV && info && ctxt);
+	assert(guard_signal() == (SIGSEGV | SIGEXC_FAULT_ACTIVE));
+	if (crash_mode == FAULT_IN_DELIVERY || crash_mode == FAULT_FALLBACK)
+		(void)*fault_page;
 }
 
 static void crash_child(int mode, int fd)
 {
+	assert(!prctl(PR_SET_DUMPABLE, 0));
 	assert(dup2(fd, 2) == 2);
 	real_write = 1;
 	volatile char* p = mmap(NULL, 4096, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
 	assert(p != MAP_FAILED);
+	fault_page = p;
+	crash_mode = mode;
+	tsd_allowed = 0;
 	install_sigexc_handler(SIGSEGV, true, true);
 	struct linux_sigaction action;
 	assert(!syscall(__NR_rt_sigaction, SIGSEGV, NULL, &action, 8));
@@ -360,7 +432,6 @@ static void crash_child(int mode, int fd)
 		sigexc_thread_retire();
 		assert(!sigexc_thread_ready(tid));
 	}
-	if (mode >= 4) tsd_allowed = 0;
 	(void)*p;
 	_exit(3);
 }
@@ -369,13 +440,17 @@ static void capture(void)
 {
 	struct linux_siginfo info = { .si_code = 1, .si_addr = (void*)0x1234 };
 	struct linux_ucontext ctxt = { .uc_mcontext.gregs = {.rip = 0xab, .rsp = 0x42}, .uc_sigmask = 1ull << 63 };
+	assert(!tsd_allowed);
 	registered = 0;
-	log_sigexc_fault(SIGSEGV, &info, &ctxt, sigexc_thread_ready(syscall(__NR_gettid)));
+	sigexc_handler(SIGSEGV, &info, &ctxt);
+	assert(!guard_signal());
 	registered = 1;
+	sigexc_handler(SIGSEGV, &info, &ctxt);
+	assert(!guard_signal());
 	assert(writes > 2 && strstr(output, "XSIM_SIGEXC_FAULT pid=") && strstr(output, " tid="));
 	assert(strstr(output, " sig=11 si_code=1 si_addr=0x1234 rip=0xab rsp=0x42 rbp=0x0"));
 	assert(strstr(output, " ucontext_sigmask=0x8000000000000000 in_atomic_rpc=0 vm_lock=0\n"));
-	for (int mode = 0; mode < 6; mode++) {
+	for (int mode = 0; mode <= FAULT_FALLBACK; mode++) {
 		int fds[2];
 		assert(!pipe(fds));
 		pid_t child = fork();
@@ -384,10 +459,20 @@ static void capture(void)
 			crash_child(mode, fds[1]);
 		close(fds[1]);
 		int status;
-		assert(waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
-		char line[513] = {0};
-		assert(read(fds[0], line, sizeof(line)-1) > 0);
+		assert(waitpid(child, &status, 0) == child);
+		if (mode == FAULT_FALLBACK)
+			assert(WIFEXITED(status) && WEXITSTATUS(status) == 128 + SIGSEGV);
+		else
+			assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+		char line[513] = {0}, extra;
+		ssize_t n = read(fds[0], line, sizeof(line)-1);
+		assert(n >= 0 && read(fds[0], &extra, 1) == 0);
 		close(fds[0]);
+		if (mode == FAULT_IN_WRITE) {
+			assert(!n);
+			continue;
+		}
+		assert(n > 0 && strchr(line, '\n') == line + n - 1);
 		assert(strstr(line, "XSIM_SIGEXC_FAULT pid=") && strstr(line, " sig=11 si_code=2 "));
 		assert(strstr(line, mode == 0 ? "in_atomic_rpc=1" : "in_atomic_rpc=0"));
 		assert(strstr(line, (mode == 1 || mode == 3) ? "vm_lock=1" : "vm_lock=0"));
@@ -396,6 +481,7 @@ static void capture(void)
 
 static void altstack(void)
 {
+	tsd_allowed = 1;
 	fail_map = 1;
 	sigexc_thread_setup();
 	assert(strstr(output, "op=mmap") && !installed && !released);
@@ -418,9 +504,10 @@ int main(void)
 	tsd_access();
 	concurrent_rpc();
 	rpc_capacity();
+	guard_capacity();
 	thread_lifetime();
 	frames();
 	capture();
 	altstack();
-	puts("signal: masks, disable_threadsignal, TSD, concurrent RPC, fork, overflow, frames, startup, teardown, capture and altstack passed");
+	puts("signal: masks, disable_threadsignal, TSD, concurrent RPC, fork, overflow, frames, startup, teardown, guard isolation, fault reentry, capture and altstack passed");
 }

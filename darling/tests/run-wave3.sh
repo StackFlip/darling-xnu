@@ -10,14 +10,15 @@ mkdir -p "$work/darling"
 ln -s "$emu/include" "$work/darling/emulation"
 cd "$emu"
 build_test() {
-    "${CC:-clang}" -std=gnu11 -O2 -g -Wall -Wextra -Werror -fsanitize=undefined \
+    "${CC:-clang}" -std=gnu11 -O2 -g -Wall -Wextra -Werror -pthread -fsanitize=undefined \
         -fno-sanitize-recover=all -I"$work" -Ixsim -Isrc/linux_premigration/signal \
         "$here/wave3-$1.c" -o "$work/$1"
     (cd "$work" && ulimit -c 0 && timeout 15 "./$1")
 }
 sig=src/linux_premigration/signal/sigexc.c
-sed -n '/^#define SIGEXC_SLOT_/p; /^static uintptr_t sigexc_slot(/,/^}/p;
-    /^static volatile int startup_rpc;/,/^static struct sigexc_thread_state sigexc_no_altstack/{ /^static struct sigexc_thread_state sigexc_no_altstack/!p; }
+sed -n '/^struct sigexc_thread_state$/,/^#define SIGEXC_SLOT_SIGNAL_MASK/p;
+    /^static uintptr_t sigexc_slot(/,/^static struct sigexc_thread_state[*] thread_state(/{ /^static struct sigexc_thread_state[*] thread_state(/!p; }
+    /^unsigned long sigexc_handlers_run(/,/^}/p;
     /^static void install_sigexc_handler(/,/^}/p;
     /^static bool is_thread_fault(/,/^}/p; /^static void log_sigexc_fault(/,/^}/p;
     /^static void altstack_error(/,/^}/p; /^static bool install_altstack(/,/^}/p;

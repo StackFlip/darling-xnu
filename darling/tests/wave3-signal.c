@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <errno.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -32,16 +33,26 @@ static char output[2048], storage[65536];
 static size_t written;
 static int writes, fail_map, fail_protect, fail_install, released, installed, registered;
 static uintptr_t test_slot;
+static int tsd_allowed;
 static size_t default_sigaltstack_size = 49152;
 #define SIGEXC_THREAD_GUARD 4096
-#define SIGEXC_STATE_SIZE 64
-#define _pthread_getspecific_direct(key) test_slot
-#define _pthread_setspecific_direct(key, value) (test_slot = (uintptr_t)(value))
+#define _pthread_getspecific_direct(key) (assert(registered && tsd_allowed), test_slot)
+#define _pthread_setspecific_direct(key, value) (assert(registered && tsd_allowed), test_slot = (uintptr_t)(value))
 #define bsdthread_registered() registered
-#define record_state(state) ((void)0)
+#define __darling_fast_getpid() getpid()
+#define __darling_fast_gettid() ((int)syscall(__NR_gettid))
 #define sys_mmap(a,b,c,d,e,f) (fail_map ? (void*)(intptr_t)-ENOMEM : storage)
 #define sys_mprotect(base,guard,prot) (fail_protect ? -EPERM : 0)
 #define sys_munmap(base,length) ((void)(length), ++released, 0)
+
+static unsigned last_lock_pid;
+static int max_used_slot;
+static struct object { int pid, fixed_anon, size, named; } objects[1];
+#define xsim_fast_pid() getpid()
+#define xsim_fast_tid() syscall(__NR_gettid)
+#define xsim_syscall(n,a,b,c,d,e,f) linux_syscall(a,b,c,d,e,f,n)
+#include "arena.inc"
+#include "signal.inc"
 
 long linux_syscall(long a, long b, long c, long d, long e, long f, int nr)
 {
@@ -68,20 +79,16 @@ long linux_syscall(long a, long b, long c, long d, long e, long f, int nr)
 	return result == -1 ? -errno : result;
 }
 
-static unsigned last_lock_pid;
-static int max_used_slot;
-static struct object { int pid, fixed_anon, size, named; } objects[1];
-#define xsim_fast_pid() getpid()
-#define xsim_fast_tid() syscall(__NR_gettid)
-#define xsim_syscall(n,a,b,c,d,e,f) linux_syscall(a,b,c,d,e,f,n)
-#include "arena.inc"
-#include "signal.inc"
-
 static uint64_t current_mask(void)
 {
 	uint64_t mask;
 	assert(!syscall(__NR_rt_sigprocmask, 0, NULL, &mask, 8));
 	return mask;
+}
+
+static int current_rpc(void)
+{
+	return in_atomic_rpc_for(getpid(), (int)syscall(__NR_gettid));
 }
 
 static void masks(void)
@@ -94,13 +101,15 @@ static void masks(void)
 	struct sigexc_rpc_save outer, inner;
 	for (registered = 0; registered < 2; registered++) {
 		sigexc_rpc_begin(&outer);
-		assert(in_atomic_rpc() && (current_mask() & faults) == (inherited & faults));
+		assert(current_rpc() && (current_mask() & faults) == (inherited & faults));
 		assert((current_mask() >> 31) == (inherited >> 31));
+		assert(outer.slot_index >= 0);
 		sigexc_rpc_begin(&inner);
+		assert(inner.slot_index == -1);
 		sigexc_rpc_end(&inner);
-		assert(in_atomic_rpc());
+		assert(current_rpc());
 		sigexc_rpc_end(&outer);
-		assert(!in_atomic_rpc() && current_mask() == inherited);
+		assert(!current_rpc() && current_mask() == inherited);
 	}
 	uint64_t owner = (uint64_t)getpid() << 32 | xsim_fast_tid();
 	struct lock_token first = lock(), nested = lock();
@@ -115,6 +124,132 @@ static void masks(void)
 	xsim_arena_unlock(&xsim_prod_spin, saved);
 	assert(!xsim_vm_lock_held(owner) && current_mask() == inherited);
 	assert(!syscall(__NR_rt_sigprocmask, 2, &original, NULL, 8));
+}
+
+static void tsd_access(void)
+{
+	registered = 0;
+	test_slot = SIGBUS;
+	assert(!guard_signal() && !recorded_state() && !sigexc_handlers_run());
+	set_guard_signal(SIGSEGV);
+	record_state(&sigexc_no_altstack);
+	assert(test_slot == SIGBUS);
+
+	registered = 1;
+	tsd_allowed = 1;
+	set_guard_signal(35);
+	record_state(&sigexc_no_altstack);
+	assert(guard_signal() == 35 && recorded_state() == &sigexc_no_altstack);
+	tsd_allowed = 0;
+	struct sigexc_rpc_save saved;
+	sigexc_rpc_begin(&saved);
+	sigexc_rpc_end(&saved);
+	tsd_allowed = 1;
+	assert(guard_signal() == 35 && recorded_state() == &sigexc_no_altstack);
+	test_slot = 0;
+}
+
+enum { THREADS = 8 };
+static pthread_barrier_t barrier;
+static int tids[THREADS];
+
+static void rendezvous(void)
+{
+	int rc = pthread_barrier_wait(&barrier);
+	assert(rc == 0 || rc == PTHREAD_BARRIER_SERIAL_THREAD);
+}
+
+static void* rpc_worker(void* arg)
+{
+	int* tid = arg;
+	*tid = (int)syscall(__NR_gettid);
+	struct sigexc_rpc_save outer, inner;
+	sigexc_rpc_begin(&outer);
+	rendezvous();
+	sigexc_rpc_begin(&inner);
+	assert(inner.slot_index == -1);
+	sigexc_rpc_end(&inner);
+	assert(current_rpc());
+	rendezvous();
+	sigexc_rpc_end(&outer);
+	assert(!current_rpc());
+	return NULL;
+}
+
+static void concurrent_rpc(void)
+{
+	pthread_t threads[THREADS];
+	tsd_allowed = 0;
+	assert(!pthread_barrier_init(&barrier, NULL, THREADS + 1));
+	for (int i = 0; i < THREADS; ++i)
+		assert(!pthread_create(&threads[i], NULL, rpc_worker, &tids[i]));
+	rendezvous();
+	assert(!current_rpc());
+	for (int i = 0; i < THREADS; ++i)
+		assert(in_atomic_rpc_for(getpid(), tids[i]));
+	rendezvous();
+	for (int i = 0; i < THREADS; ++i) {
+		assert(!pthread_join(threads[i], NULL));
+		assert(!in_atomic_rpc_for(getpid(), tids[i]));
+	}
+	assert(!pthread_barrier_destroy(&barrier));
+	tsd_allowed = 1;
+}
+
+static void rpc_capacity(void)
+{
+	int pid = getpid(), tid = (int)syscall(__NR_gettid);
+	struct sigexc_rpc_save outer, inner;
+	// Force a collision, then open a hole before nesting.
+	int first = sigexc_atomic_rpc_enter(pid, 0);
+	assert(first >= 0 && in_atomic_rpc_for(pid, 0));
+	int second = sigexc_atomic_rpc_enter(pid, RPC_SLOT_COUNT);
+	assert(second >= 0 && second != first);
+	sigexc_atomic_rpc_leave(first);
+	assert(sigexc_atomic_rpc_enter(pid, RPC_SLOT_COUNT) == -1);
+	sigexc_atomic_rpc_leave(second);
+	assert(!in_atomic_rpc_for(pid, RPC_SLOT_COUNT));
+
+	for (int i = 0; i < RPC_SLOT_COUNT; ++i)
+		assert(sigexc_atomic_rpc_enter(pid, tid + i + 1) >= 0);
+	assert(!current_rpc());
+	sigexc_rpc_begin(&outer);
+	sigexc_rpc_begin(&inner);
+	assert(current_rpc() && rpc_overflow == 2);
+	sigexc_rpc_end(&inner);
+	assert(current_rpc() && rpc_overflow == 1);
+
+	pid_t child = fork();
+	assert(child >= 0);
+	if (!child) {
+		sigexc_atomic_rpc_postfork_child();
+		// Returning through an inherited frame must not undo the reset.
+		sigexc_rpc_end(&outer);
+		assert(!rpc_overflow && !current_rpc());
+		for (int i = 0; i < RPC_SLOT_COUNT; ++i)
+			assert(!rpc_slots[i]);
+		_exit(0);
+	}
+	int status;
+	assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+	assert(current_rpc() && rpc_overflow == 1);
+	sigexc_rpc_end(&outer);
+	assert(!current_rpc() && !rpc_overflow);
+
+	// A child can enter even before the fork hook clears the parent's full table.
+	child = fork();
+	assert(child >= 0);
+	if (!child) {
+		assert(!in_atomic_rpc_for(getpid(), tid + 1));
+		sigexc_rpc_begin(&outer);
+		assert(outer.slot_index >= 0 && current_rpc() && !rpc_overflow);
+		sigexc_rpc_end(&outer);
+		assert(!current_rpc());
+		_exit(0);
+	}
+	assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+	assert(in_atomic_rpc_for(pid, tid + 1));
+	sigexc_atomic_rpc_postfork_child();
 }
 
 static void frames(void)
@@ -169,7 +304,9 @@ static void capture(void)
 {
 	struct linux_siginfo info = { .si_code = 1, .si_addr = (void*)0x1234 };
 	struct linux_ucontext ctxt = { .uc_mcontext.gregs = {.rip = 0xab, .rsp = 0x42}, .uc_sigmask = 1ull << 63 };
+	registered = 0;
 	log_sigexc_fault(SIGSEGV, &info, &ctxt);
+	registered = 1;
 	assert(writes > 2 && strstr(output, "XSIM_SIGEXC_FAULT pid=") && strstr(output, " tid="));
 	assert(strstr(output, " sig=11 si_code=1 si_addr=0x1234 rip=0xab rsp=0x42 rbp=0x0"));
 	assert(strstr(output, " ucontext_sigmask=0x8000000000000000 in_atomic_rpc=0 vm_lock=0\n"));
@@ -213,8 +350,11 @@ static void altstack(void)
 int main(void)
 {
 	masks();
+	tsd_access();
+	concurrent_rpc();
+	rpc_capacity();
 	frames();
 	capture();
 	altstack();
-	puts("signal: masks, frames, capture and altstack passed");
+	puts("signal: masks, TSD, concurrent RPC, fork, overflow, frames, capture and altstack passed");
 }

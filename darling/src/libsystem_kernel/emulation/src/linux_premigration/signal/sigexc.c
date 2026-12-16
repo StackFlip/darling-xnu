@@ -1,5 +1,6 @@
 #include <darling/emulation/linux_premigration/signal/sigexc.h>
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/errno.h>
@@ -27,6 +28,7 @@
 #include <darling/emulation/linux_premigration/signal/tsd_trap.h>
 #include <darling/emulation/linux_premigration/signal/arm64_insn_emu.h>
 
+#include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/linux_premigration/signal/atomic_rpc.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
 #include "fault_capture.h"
@@ -82,10 +84,7 @@ struct sigexc_thread_state
 };
 #define SIGEXC_STATE_SIZE 64
 _Static_assert(sizeof(struct sigexc_thread_state) <= SIGEXC_STATE_SIZE, "state must fit its reserve");
-// Five bits for signals 1-31, one for RPC nesting, then the aligned address.
-#define SIGEXC_SLOT_SIGNAL_MASK ((uintptr_t)31)
-#define SIGEXC_SLOT_RPC ((uintptr_t)32)
-#define SIGEXC_SLOT_FLAGS (SIGEXC_SLOT_SIGNAL_MASK | SIGEXC_SLOT_RPC)
+#define SIGEXC_SLOT_SIGNAL_MASK ((uintptr_t)(SIGEXC_STATE_SIZE - 1))
 
 #if SIGALTSTACK_GUARD
 // The guard is one page, and mprotect needs its address page-aligned. A static array's
@@ -101,29 +100,101 @@ size_t default_sigaltstack_size = SIGEXC_STACK_SIZE;
 
 static uintptr_t sigexc_slot(void)
 {
+	if (!bsdthread_registered())
+		return 0;
 	return (uintptr_t) _pthread_getspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL);
 }
 
-// Before pthread registration only the initial thread can issue RPCs.
-// Direct TSD avoids compiler TLS initialization in the static loader.
-static volatile int startup_rpc;
+// A joiner can unmap the caller's TSD before the wake RPC returns.
+// Keep ownership entirely in process storage, including during startup.
+enum { RPC_SLOT_COUNT = 1024, RPC_NESTED = -1, RPC_OVERFLOW = -2 };
+static _Atomic uint64_t rpc_slots[RPC_SLOT_COUNT];
+static _Atomic int rpc_overflow;
+static _Atomic unsigned rpc_generation;
+static _Atomic unsigned rpc_probe_limit[RPC_SLOT_COUNT];
 
-static int in_atomic_rpc(void)
+static uint64_t rpc_owner(int pid, int tid)
 {
-	return bsdthread_registered() ? !!(sigexc_slot() & SIGEXC_SLOT_RPC) : startup_rpc;
+	// Linux PIDs are positive, so even TID zero cannot encode an empty slot.
+	return ((uint64_t)(uint32_t)pid << 32) | (uint32_t)tid;
 }
 
-int sigexc_set_atomic_rpc(int active)
+static int in_atomic_rpc_for(int pid, int tid)
 {
-	if (!bsdthread_registered()) {
-		int previous = startup_rpc;
-		startup_rpc = active;
-		return previous;
+	uint64_t owner = rpc_owner(pid, tid);
+	// If the table filled up, conservatively avoid reentry on any thread.
+	if (atomic_load_explicit(&rpc_overflow, memory_order_relaxed))
+		return 1;
+	for (unsigned i = 0; i < RPC_SLOT_COUNT; ++i)
+		if (atomic_load_explicit(&rpc_slots[i], memory_order_relaxed) == owner)
+			return 1;
+	return 0;
+}
+
+static int sigexc_atomic_rpc_enter(int pid, int tid)
+{
+	uint64_t owner = rpc_owner(pid, tid);
+	unsigned home = (uint32_t)tid % RPC_SLOT_COUNT;
+	// A collision can leave an outer frame behind a newly opened hole.
+	// Remember the furthest displacement per home so ordinary calls only
+	// check their own slot and nested calls never claim a second one.
+	unsigned limit = atomic_load_explicit(&rpc_probe_limit[home], memory_order_relaxed);
+	for (unsigned i = 0; i <= limit; ++i) {
+		unsigned index = (home + i) % RPC_SLOT_COUNT;
+		if (atomic_load_explicit(&rpc_slots[index], memory_order_relaxed) == owner)
+			return RPC_NESTED;
 	}
-	uintptr_t slot = sigexc_slot();
-	_pthread_setspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL,
-		(void*)(active ? slot | SIGEXC_SLOT_RPC : slot & ~SIGEXC_SLOT_RPC));
-	return !!(slot & SIGEXC_SLOT_RPC);
+	for (unsigned i = 0; i < RPC_SLOT_COUNT; ++i) {
+		unsigned index = (home + i) % RPC_SLOT_COUNT;
+		uint64_t val = atomic_load_explicit(&rpc_slots[index], memory_order_relaxed);
+		if ((uint32_t)(val >> 32) == (uint32_t)pid)
+			continue;
+		// Publish the bound first in case a signal nests immediately after the claim.
+		while (i > limit && !atomic_compare_exchange_strong_explicit(&rpc_probe_limit[home],
+				&limit, i, memory_order_relaxed, memory_order_relaxed))
+			;
+		if (atomic_compare_exchange_strong_explicit(&rpc_slots[index], &val, owner,
+				memory_order_relaxed, memory_order_relaxed))
+			return (int)index;
+	}
+	atomic_fetch_add_explicit(&rpc_overflow, 1, memory_order_relaxed);
+	return RPC_OVERFLOW;
+}
+
+static void sigexc_atomic_rpc_leave(int slot_index)
+{
+	if (slot_index >= 0)
+		atomic_store_explicit(&rpc_slots[slot_index], 0, memory_order_relaxed);
+	else if (slot_index == RPC_OVERFLOW)
+		atomic_fetch_sub_explicit(&rpc_overflow, 1, memory_order_relaxed);
+}
+
+void sigexc_rpc_begin(struct sigexc_rpc_save* save)
+{
+	linux_sigset_t block = linux_async_mask(0x7fffffff);
+	if (LINUX_SYSCALL(__NR_rt_sigprocmask, 0, &block, &save->mask, sizeof(block)))
+		__builtin_trap();
+	save->generation = atomic_load_explicit(&rpc_generation, memory_order_relaxed);
+	save->slot_index = sigexc_atomic_rpc_enter(__darling_fast_getpid(), __darling_fast_gettid());
+}
+
+void sigexc_rpc_end(struct sigexc_rpc_save* save)
+{
+	// An inherited frame must not release a child's slot or decrement its reset counter.
+	if (save->generation == atomic_load_explicit(&rpc_generation, memory_order_relaxed))
+		sigexc_atomic_rpc_leave(save->slot_index);
+	if (LINUX_SYSCALL(__NR_rt_sigprocmask, 2, &save->mask, 0, sizeof(save->mask)))
+		__builtin_trap();
+}
+
+void sigexc_atomic_rpc_postfork_child(void)
+{
+	atomic_fetch_add_explicit(&rpc_generation, 1, memory_order_relaxed);
+	for (unsigned i = 0; i < RPC_SLOT_COUNT; ++i) {
+		atomic_store_explicit(&rpc_slots[i], 0, memory_order_relaxed);
+		atomic_store_explicit(&rpc_probe_limit[i], 0, memory_order_relaxed);
+	}
+	atomic_store_explicit(&rpc_overflow, 0, memory_order_relaxed);
 }
 
 static int guard_signal(void)
@@ -133,6 +204,8 @@ static int guard_signal(void)
 
 static void set_guard_signal(int linux_signum)
 {
+	if (!bsdthread_registered())
+		return;
 	_pthread_setspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL,
 			(void*) ((sigexc_slot() & ~SIGEXC_SLOT_SIGNAL_MASK) | (uintptr_t) linux_signum));
 }
@@ -144,13 +217,15 @@ static struct sigexc_thread_state sigexc_no_altstack __attribute__((aligned(SIGE
 // The state as recorded so far: NULL before the first change, or &sigexc_no_altstack.
 static struct sigexc_thread_state* recorded_state(void)
 {
-	return (struct sigexc_thread_state*) (sigexc_slot() & ~SIGEXC_SLOT_FLAGS);
+	return (struct sigexc_thread_state*) (sigexc_slot() & ~SIGEXC_SLOT_SIGNAL_MASK);
 }
 
 static void record_state(struct sigexc_thread_state* state)
 {
+	if (!bsdthread_registered())
+		return;
 	_pthread_setspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL,
-			(void*)((uintptr_t)state | (sigexc_slot() & SIGEXC_SLOT_FLAGS)));
+			(void*)((uintptr_t)state | (sigexc_slot() & SIGEXC_SLOT_SIGNAL_MASK)));
 }
 
 // The thread's state, recorded the first time Darling's alternate stack is about to change (the
@@ -385,13 +460,14 @@ void sigexc_run_app_handler(int linux_signum, struct linux_siginfo* info, struct
 	// asynchronous signal stays blocked, and so it stays after that handler (the rest of the caller,
 	// dserver_rpc_interrupt_exit() included, runs with it until sigreturn restores the interrupted
 	// mask).
-	_pthread_setspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN,
-			(void*)((uintptr_t)_pthread_getspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN) + 1));
+	if (bsdthread_registered())
+		_pthread_setspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN,
+				(void*)((uintptr_t)_pthread_getspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN) + 1));
 
 	uintptr_t stack = ctxt ? app_handler_stack(linux_signum, ctxt) : 0;
 	const linux_sigset_t all = linux_async_mask(~0ull) | (ctxt ? ctxt->uc_sigmask : 0);
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */,
-		stack != 0 ? &all : mask, NULL, sizeof(linux_sigset_t));
+		(stack != 0 ? &all : mask), NULL, sizeof(linux_sigset_t));
 
 	if (stack != 0)
 	{
@@ -915,6 +991,8 @@ static void handle_signal_without_server(int linux_signum, struct linux_siginfo*
 
 unsigned long sigexc_handlers_run(void)
 {
+	if (!bsdthread_registered())
+		return 0;
 	return (unsigned long)(uintptr_t)_pthread_getspecific_direct(__PTK_DARLING_SIGNAL_HANDLERS_RUN);
 }
 
@@ -1083,7 +1161,7 @@ static void log_sigexc_fault(int signum, const struct linux_siginfo* info, const
 #endif
 	int pid = LINUX_SYSCALL0(__NR_getpid);
 	int tid = LINUX_SYSCALL0(__NR_gettid);
-	int rpc = in_atomic_rpc(), vm = 0;
+	int rpc = in_atomic_rpc_for(pid, tid), vm = 0;
 #ifndef VARIANT_DYLD
 	extern int xsim_vm_lock_held(uint64_t owner);
 	vm = xsim_vm_lock_held(((uint64_t)pid << 32) | (unsigned)tid);

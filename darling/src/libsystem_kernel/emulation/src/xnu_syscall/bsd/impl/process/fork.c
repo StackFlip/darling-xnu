@@ -14,6 +14,7 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+#include <darling/emulation/linux_premigration/signal/atomic_rpc.h>
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 #include <darling/emulation/common/guarded/table.h>
@@ -68,6 +69,7 @@ long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 	{
 		// in the child
 		__darling_postfork_pid_tid();
+		sigexc_atomic_rpc_postfork_child();
 		// Drop the parent's identity and DONTFORK mappings before
 		// psynch restores the mask and a handler can query its path.
 		mach_sq_postfork_child();

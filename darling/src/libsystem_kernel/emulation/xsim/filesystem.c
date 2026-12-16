@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #ifdef XSIM_FILESYSTEM_IDENTITY
@@ -1133,8 +1134,8 @@ static int accessx_check(const char *path,int flags)
     if(same)return accessx_probe(a.directory,a.path,flags,errno_linux_to_bsd);
     int pipefd[2];r=xsim_syscall(__NR_pipe2,pipefd,02000000,0,0,0,0);
     if(r<0)return -errno_linux_to_bsd((int)r);
-    unsigned long all_signals=~0UL,old_signals=0;
-    long masked=xsim_syscall(__NR_rt_sigprocmask,0,&all_signals,&old_signals,8,0,0);
+    linux_sigset_t async_signals=linux_async_mask(~0ULL),old_signals=0;
+    long masked=xsim_syscall(__NR_rt_sigprocmask,0,&async_signals,&old_signals,8,0,0);
     if(masked<0) {
         xsim_syscall(__NR_close,pipefd[0],0,0,0,0,0);
         xsim_syscall(__NR_close,pipefd[1],0,0,0,0,0);

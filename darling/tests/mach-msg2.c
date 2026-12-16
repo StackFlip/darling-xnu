@@ -118,6 +118,71 @@ static int filled(const char* p, size_t n, unsigned seed)
 	return 1;
 }
 
+static void check_right(mach_port_t name, mach_port_type_t right)
+{
+	mach_port_type_t type = 0;
+	expect(MACH_PORT_VALID(name) && mach_port_type(mach_task_self(), name, &type) == KERN_SUCCESS &&
+	    (type & right), "port name holds the expected right");
+}
+
+static void pseudo_receive(void)
+{
+	mach_port_t task = mach_task_self(), dest, reply, payload;
+	expect_rc(mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &dest), KERN_SUCCESS, "allocate destination");
+	expect_rc(mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &reply), KERN_SUCCESS, "allocate reply");
+	expect_rc(mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &payload), KERN_SUCCESS, "allocate payload");
+	expect_rc(mach_port_insert_right(task, dest, dest, MACH_MSG_TYPE_MAKE_SEND), KERN_SUCCESS, "make destination send right");
+	expect_rc(mach_port_insert_right(task, payload, payload, MACH_MSG_TYPE_MAKE_SEND), KERN_SUCCESS, "make payload send right");
+	mach_port_limits_t limits = { .mpl_qlimit = 1 };
+	expect_rc(mach_port_set_attributes(task, dest, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&limits,
+	    MACH_PORT_LIMITS_INFO_COUNT), KERN_SUCCESS, "set queue limit to one");
+	const uint64_t send = MACH_SEND_MSG | MACH_SEND_TIMEOUT;
+	const mach_msg_option_t receive = MACH_RCV_MSG | MACH_RCV_TIMEOUT;
+	mach_msg_header_t filler = mkhdr(MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0), dest, 0, 1);
+	expect_rc(msg2(&filler, send, filler, sizeof filler, 0, 0, 0, 0), MACH_MSG_SUCCESS, "fill queue");
+
+	struct message {
+		mach_msg_base_t base;
+		mach_msg_port_descriptor_t desc;
+	} out = {0};
+	_Static_assert(sizeof out <= 256, "exercise the staged send path");
+	mach_msg_header_t *h = &out.base.header;
+	*h = mkhdr(MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE) |
+	    MACH_MSGH_BITS_COMPLEX, dest, reply, 2);
+	h->msgh_size = sizeof out;
+	out.base.body.msgh_descriptor_count = 1;
+	out.desc = (mach_msg_port_descriptor_t){ .name = payload, .disposition = MACH_MSG_TYPE_MOVE_SEND,
+	    .type = MACH_MSG_PORT_DESCRIPTOR };
+	expect_rc(msg2(&out, send, *h, sizeof out, 0, 0, 0, 0), MACH_SEND_TIMED_OUT, "full queue times out");
+	expect(MACH_MSGH_BITS_LOCAL(h->msgh_bits) == MACH_MSG_TYPE_PORT_SEND_ONCE &&
+	    MACH_MSGH_BITS_REMOTE(h->msgh_bits) == MACH_MSG_TYPE_PORT_SEND && h->msgh_remote_port == dest &&
+	    out.desc.disposition == MACH_MSG_TYPE_PORT_SEND && out.desc.name == payload, "pseudo-receive restores dispositions");
+	check_right(h->msgh_local_port, MACH_PORT_TYPE_SEND_ONCE);
+	check_right(h->msgh_remote_port, MACH_PORT_TYPE_SEND);
+	check_right(out.desc.name, MACH_PORT_TYPE_SEND);
+
+	struct { struct message msg; mach_msg_max_trailer_t trailer; } in = {0};
+	mach_msg_header_t *received = &in.msg.base.header;
+	expect_rc(mach_msg(received, receive, 0, sizeof in, dest, 1000, 0), MACH_MSG_SUCCESS, "drain queue");
+	expect(received->msgh_id == 1, "received filler");
+	expect_rc(msg2(&out, send, *h, h->msgh_size, 0, 0, 0, 0), MACH_MSG_SUCCESS, "retry restored message");
+	expect_rc(mach_msg(received, receive, 0, sizeof in, dest, 1000, 0), MACH_MSG_SUCCESS, "receive retry");
+	expect(received->msgh_id == 2 && MACH_MSGH_BITS_REMOTE(received->msgh_bits) == MACH_MSG_TYPE_PORT_SEND_ONCE &&
+	    in.msg.base.body.msgh_descriptor_count == 1 && in.msg.desc.disposition == MACH_MSG_TYPE_PORT_SEND &&
+	    in.msg.desc.name == payload, "retry delivered both rights");
+	check_right(received->msgh_remote_port, MACH_PORT_TYPE_SEND_ONCE);
+	check_right(in.msg.desc.name, MACH_PORT_TYPE_SEND);
+	mach_msg_destroy(received);
+	mach_port_destroy(task, dest);
+	mach_port_destroy(task, reply);
+	mach_port_destroy(task, payload);
+
+	static const mach_msg_header_t invalid = { .msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0),
+	    .msgh_size = sizeof invalid, .msgh_remote_port = MACH_PORT_NULL };
+	expect_rc(msg2((void *)&invalid, send, invalid, sizeof invalid, 0, 0, 0, 0), MACH_SEND_INVALID_DEST,
+	    "pre-copyin failure with a read-only send buffer");
+}
+
 static int darling_limits;
 
 int main(int argc, char** argv)
@@ -126,6 +191,7 @@ int main(int argc, char** argv)
 	msg2_internal = dlsym(RTLD_DEFAULT, "mach_msg2_internal");
 	expect(msg2_internal != NULL, "libsystem_kernel exports mach_msg2_internal");
 
+	pseudo_receive();
 	mach_port_t port = MACH_PORT_NULL, other = MACH_PORT_NULL;
 	expect_rc(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port), KERN_SUCCESS, "allocate port");
 	expect_rc(mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND), KERN_SUCCESS, "make send right");
@@ -334,6 +400,6 @@ int main(int argc, char** argv)
 	    MACH_MSG_SUCCESS, "receive the preallocated timer message");
 	expect_rc(timer_destroy_call(timer), KERN_SUCCESS, "destroy the Mach timer");
 
-	printf("PASS: mach_msg2_internal sends and receives, plain, one-call, vector and complex messages, and Mach timers\n");
+	printf("PASS: mach_msg2_internal sends and receives, plain, one-call, vector and complex messages, pseudo-receive retry, and Mach timers\n");
 	return 0;
 }

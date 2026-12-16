@@ -45,7 +45,7 @@ int mach_msg2_internal(void *data, uint64_t options, uint64_t bits_and_send_size
     if (!data && (options&VECTOR || !(options&SEND)))
         return options&SEND ? INVALID_SEND_DATA : INVALID_RECEIVE_ARGS;
     int receive_error=0;
-    union { struct xsim_mach_header header; uint64_t words[32]; } snapshot;
+    union { struct xsim_mach_header header; uint64_t words[32]; } snapshot,sent_snapshot;
     struct xsim_mach_header *message=data;
     void *receive_message=data;
     void *receive_auxiliary=0;
@@ -92,6 +92,7 @@ int mach_msg2_internal(void *data, uint64_t options, uint64_t bits_and_send_size
         send_size=vectors[0].send_size;
         receive_size=vectors[0].receive_size;
     }
+    void *orig_message=message;
     if (options&SEND) {
         if (send_size<sizeof(*message) || (send_size&3)) return TOO_SMALL;
         uint32_t bits=(uint32_t)bits_and_send_size;
@@ -114,6 +115,7 @@ int mach_msg2_internal(void *data, uint64_t options, uint64_t bits_and_send_size
                 !copy_memory((char *)&snapshot+prefix_size,(void *)(base+prefix_size),body,0)))
                 return INVALID_SEND_DATA;
             __builtin_memcpy(&snapshot,&prefix,prefix_size);
+            __builtin_memcpy(&sent_snapshot,&snapshot,send_size);
             message=&snapshot.header;
         } else if (!copy_memory(message,&prefix,prefix_size,1)) return INVALID_SEND_DATA;
     }
@@ -141,5 +143,11 @@ int mach_msg2_internal(void *data, uint64_t options, uint64_t bits_and_send_size
         } while (result==RECEIVE_INTERRUPTED);
     }
 #undef TRAP
+    // A failed send after copyin can return new names and dispositions.
+    // Preserve the caller buffer on pre-copyin failures and receive errors.
+    if ((options&SEND) && orig_message && message==&snapshot.header && result && !(result&0x4000u) &&
+        (__builtin_memcmp(&snapshot,&sent_snapshot,send_size) || result==MACH_SEND_TIMED_OUT ||
+         result==SEND_INTERRUPTED || result==MACH_SEND_NO_BUFFER || (result&0x3c00u)))
+        (void)copy_memory(orig_message,&snapshot,send_size,1);
     return result ? result : receive_error;
 }

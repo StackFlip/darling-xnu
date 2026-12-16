@@ -54,7 +54,7 @@
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/network/recvmsg.h>
 #include <darling/emulation/conversion/network/getsockopt.h>
-#include <darling/emulation/xnu_syscall/bsd/impl/signal/sigprocmask.h>
+#include <darling/emulation/linux_premigration/signal/atomic_rpc.h>
 #endif
 
 #define LINUX_PR_SET_NAME 15
@@ -1899,9 +1899,8 @@ static long xsim_dserver_proc_verify_id(int32_t target_pid, uint32_t flags, uint
 	replymsg.msg_controllen = sizeof(ctrl_buf);
 	replymsg.msg_flags = 0;
 
-	sigset_t oldset;
-	sigset_t blockset = 0x7fffffff;
-	sys_sigprocmask(SIG_BLOCK, &blockset, &oldset);
+	struct sigexc_rpc_save saved;
+	sigexc_rpc_begin(&saved);
 
 	long sret;
 	do {
@@ -1918,7 +1917,7 @@ static long xsim_dserver_proc_verify_id(int32_t target_pid, uint32_t flags, uint
 		xsim_proc_verify_close_cmsg_fds(&replymsg);
 	}
 
-	sys_sigprocmask(SIG_SETMASK, &oldset, NULL);
+	sigexc_rpc_end(&saved);
 
 	if (sret != (long)sizeof(req) || rret != (long)sizeof(reply) ||
 	    reply.number != XSIM_DSERVER_CALLNUM_PROC_VERIFY_ID)

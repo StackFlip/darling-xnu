@@ -444,17 +444,10 @@ void __dserver_rpc_hooks_printf(const char* format, ...);
 // The mask is saved and restored in Linux form: a round trip through a BSD
 // sigset_t would drop the real-time signals (and Linux-only ones) that were
 // blocked before the call, unblocking them afterwards.
-#define dserver_rpc_hooks_atomic_save_t linux_sigset_t
-
-static void dserver_rpc_hooks_atomic_begin(dserver_rpc_hooks_atomic_save_t* atomic_save) {
-	// block standard unix signals (not real-time signals, though)
-	linux_sigset_t set = 0x7fffffff;
-	LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* LINUX_SIG_BLOCK */, &set, atomic_save, sizeof(linux_sigset_t));
-};
-
-static void dserver_rpc_hooks_atomic_end(dserver_rpc_hooks_atomic_save_t* atomic_save) {
-	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, atomic_save, NULL, sizeof(linux_sigset_t));
-};
+#include <darling/emulation/linux_premigration/signal/atomic_rpc.h>
+#define dserver_rpc_hooks_atomic_save_t struct sigexc_rpc_save
+#define dserver_rpc_hooks_atomic_begin sigexc_rpc_begin
+#define dserver_rpc_hooks_atomic_end sigexc_rpc_end
 
 #define dserver_rpc_hooks_get_interrupt_status() (-LINUX_EINTR)
 

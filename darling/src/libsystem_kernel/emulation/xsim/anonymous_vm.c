@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdatomic.h>
 #include "xsim_linux_compat.h"
+#include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
 #include <darling/emulation/other/mach/lkm.h>
 #ifdef XSIM_SANDBOX_BACKEND
@@ -167,10 +168,10 @@ static atomic_uint_least64_t lock_owner;
 static unsigned int lock_depth;
 static struct lock_token lock(void)
 {
-    struct lock_token token={0};uint64_t blocked=UINT64_MAX;
+    struct lock_token token={0};uint64_t blocked=linux_async_mask(UINT64_MAX);
     /* A signal callback cannot replace the source while its own interrupted
      * thread awaits extraction. Nested internal allocator calls may reenter. */
-    xsim_syscall(__NR_rt_sigprocmask,2,(long)&blocked,(long)&token.mask,8,0,0);
+    if(xsim_syscall(__NR_rt_sigprocmask,0,(long)&blocked,(long)&token.mask,8,0,0))__builtin_trap();
     token.pid=(unsigned int)xsim_fast_pid();
     unsigned int tid=(unsigned int)xsim_fast_tid();
     token.owner=((uint64_t)token.pid<<32)|tid;
@@ -203,7 +204,7 @@ static void unlock(struct lock_token token)
 {
     if(atomic_load_explicit(&lock_owner,memory_order_relaxed)==token.owner&&!--lock_depth)
         atomic_store_explicit(&lock_owner,0,memory_order_release);
-    xsim_syscall(__NR_rt_sigprocmask,2,(long)&token.mask,0,8,0,0);
+    if(xsim_syscall(__NR_rt_sigprocmask,2,(long)&token.mask,0,8,0,0))__builtin_trap();
 }
 static int copy_memory(void *local,uint64_t remote,size_t size,int write)
 {
@@ -765,11 +766,22 @@ struct xsim_arena_spin {
 static struct xsim_arena_spin xsim_prod_spin;
 static struct xsim_arena_spin xsim_cons_spin;
 
+// Read only owner words in the fault handler. No TLS, allocation or lock.
+__attribute__((visibility("hidden")))
+int xsim_vm_lock_held(uint64_t owner)
+{
+    _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "VM ownership must be lock-free");
+    return atomic_load_explicit(&lock_owner, memory_order_relaxed) == owner ||
+           atomic_load_explicit(&xsim_prod_spin.owner, memory_order_relaxed) == owner ||
+           atomic_load_explicit(&xsim_cons_spin.owner, memory_order_relaxed) == owner;
+}
+
 static uint64_t xsim_arena_lock(struct xsim_arena_spin *s, unsigned int pid)
 {
     uint64_t saved_mask = 0;
-    uint64_t blocked = UINT64_MAX;
-    xsim_syscall(__NR_rt_sigprocmask, 2, (long)&blocked, (long)&saved_mask, 8, 0, 0);
+    uint64_t blocked = linux_async_mask(UINT64_MAX);
+    if (xsim_syscall(__NR_rt_sigprocmask, 0, (long)&blocked, (long)&saved_mask, 8, 0, 0))
+        __builtin_trap();
     unsigned int tid = (unsigned int)xsim_fast_tid();
     uint64_t me = ((uint64_t)pid << 32) | tid;
     for (;;) {
@@ -791,7 +803,8 @@ static uint64_t xsim_arena_lock(struct xsim_arena_spin *s, unsigned int pid)
 static void xsim_arena_unlock(struct xsim_arena_spin *s, uint64_t saved_mask)
 {
     atomic_store_explicit(&s->owner, 0, memory_order_release);
-    xsim_syscall(__NR_rt_sigprocmask, 2, (long)&saved_mask, 0, 8, 0, 0);
+    if (xsim_syscall(__NR_rt_sigprocmask, 2, (long)&saved_mask, 0, 8, 0, 0))
+        __builtin_trap();
 }
 
 static void xsim_fast_copy_pages(void *dst, const void *src, size_t len)

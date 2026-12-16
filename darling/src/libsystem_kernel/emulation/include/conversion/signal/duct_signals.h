@@ -52,6 +52,20 @@
 
 typedef unsigned long long linux_sigset_t;
 
+// Only add asynchronous signals to the caller's mask. Linux forces the
+// default disposition when a blocked signal is raised by a hardware fault.
+static inline linux_sigset_t linux_async_mask(linux_sigset_t mask)
+{
+	return mask & ~((1ull << (LINUX_SIGSEGV - 1)) | (1ull << (LINUX_SIGBUS - 1)) |
+		(1ull << (LINUX_SIGILL - 1)) | (1ull << (LINUX_SIGFPE - 1)) |
+		(1ull << (LINUX_SIGTRAP - 1)) | (1ull << (LINUX_SIGSYS - 1)));
+}
+
+static inline int linux_fault_signal(int signum)
+{
+	return signum > 0 && signum < LINUX_NSIG && !linux_async_mask(1ull << (signum - 1));
+}
+
 #ifndef __sigset_t_defined
 typedef unsigned int sigset_t;
 #endif

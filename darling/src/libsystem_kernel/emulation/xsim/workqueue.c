@@ -23,7 +23,9 @@ extern int semaphore_create(uint32_t,uint32_t *,int,int);
 extern int semaphore_wait(uint32_t);
 extern int semaphore_signal(uint32_t);
 extern int semaphore_destroy(uint32_t,uint32_t);
+#ifndef _PTHREAD_T
 typedef struct _opaque_pthread_t *pthread_t;
+#endif
 extern int pthread_create(pthread_t *,const void *,void *(*)(void *),void *);
 extern int pthread_detach(pthread_t);
 extern void _pthread_setspecific_static(unsigned long,const void *);
@@ -370,6 +372,8 @@ static int start_admission_helper(void)
 
 static void *worker(void *context)
 {
+    uint64_t baseline;
+    if(xsim_syscall(__NR_rt_sigprocmask,0,0,&baseline,sizeof(baseline),0,0))__builtin_trap();
     struct worker_start *start=context;
     struct bucket *bucket=start->bucket;
     int result=(int)xsim_syscall(__NR_setpriority,0,0,bucket->nice,0,0,0);
@@ -429,6 +433,7 @@ static void *worker(void *context)
         _pthread_setspecific_static(4,(const void *)priority);
         if(trace_enabled())_simple_dprintf(2,"xsim_workqueue worker priority=0x%lx callback=%p\n",priority,configuration.worker_callback);
         configuration.worker_callback(priority);
+        if(xsim_syscall(__NR_rt_sigprocmask,2,&baseline,0,sizeof(baseline),0,0))__builtin_trap();
         lock();
         --bucket->busy;
         if(constrained) {--constrained_busy;++completions;stalled=0;}

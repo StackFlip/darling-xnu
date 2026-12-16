@@ -1,0 +1,32 @@
+#!/bin/bash
+# Linux x86_64 host. Compile the actual handlers, worker loop and cache
+# entry points against native syscalls and controlled RPC replies.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+emu=$here/../src/libsystem_kernel/emulation
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/darling"
+ln -s "$emu/include" "$work/darling/emulation"
+cd "$emu"
+build_test() {
+    "${CC:-clang}" -std=gnu11 -O2 -g -Wall -Wextra -Werror -fsanitize=undefined \
+        -fno-sanitize-recover=all -I"$work" -Ixsim -Isrc/linux_premigration/signal \
+        "$here/wave3-$1.c" -o "$work/$1"
+    (cd "$work" && ulimit -c 0 && timeout 15 "./$1")
+}
+sig=src/linux_premigration/signal/sigexc.c
+sed -n '/^#define SIGEXC_SLOT_/p; /^static uintptr_t sigexc_slot(/,/^}/p;
+    /^static volatile int startup_rpc;/,/^static struct sigexc_thread_state sigexc_no_altstack/{ /^static struct sigexc_thread_state sigexc_no_altstack/!p; }
+    /^static void install_sigexc_handler(/,/^}/p;
+    /^static bool is_thread_fault(/,/^}/p; /^static void log_sigexc_fault(/,/^}/p;
+    /^static void altstack_error(/,/^}/p; /^static bool install_altstack(/,/^}/p;
+    /^void sigexc_thread_setup(/,/^}/p' "$sig" > "$work/signal.inc"
+sed -n '/^struct lock_token {/,/^static int copy_memory(/{ /^static int copy_memory(/!p; }
+    /^struct xsim_arena_spin {/,/^static struct xsim_arena_spin xsim_cons_spin;/p;
+    /^int xsim_vm_lock_held(/,/^}/p; /^static uint64_t xsim_arena_lock(/,/^}/p;
+    /^static void xsim_arena_unlock(/,/^}/p' xsim/anonymous_vm.c > "$work/arena.inc"
+build_test signal
+sed -n '/^enum { MAX_WORKERS=/,/^static struct xsim_workqueue_config configuration;/p;
+    /^static int constrained_priority(/,/^}/p; /^static void \*worker(/,/^}/p' xsim/workqueue.c > "$work/worker.inc"
+build_test worker

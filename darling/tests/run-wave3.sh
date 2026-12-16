@@ -36,3 +36,5 @@ sed -n '/^\/\/ Cache only complete/,/^bool read_string(/{ /^bool read_string(/!p
     src/xnu_syscall/bsd/helper/misc/sysctl_proc.c >> "$work/path.inc"
 sed -n '/^static long _proc_pidinfo_pathinfo(.*)$/,/^}/p' src/xnu_syscall/bsd/impl/misc/proc_info.c >> "$work/path.inc"
 build_test path
+sed '/^static struct {int read,write,active;}/,$d; /^static long call(/,+1d' xsim/sandbox.c > "$work/sandbox.inc"
+build_test policy

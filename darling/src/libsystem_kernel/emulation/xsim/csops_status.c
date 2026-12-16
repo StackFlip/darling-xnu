@@ -114,6 +114,9 @@ long xsim_signing_prepare_write(uint64_t address,uint64_t size)
 }
 static long status(int32_t pid,uint32_t operation,void *output,size_t size,const void *audit,bool with_audit)
 {
+    // STATUS always copies a full flags word, including on a cold RPC.
+    if (!operation && size < sizeof(uint32_t))
+        return -22; // EINVAL
     int result;
 #if defined(__x86_64__) && !defined(VARIANT_DYLD)
     if (with_audit || !cached_self(pid, operation, output, size, &result))

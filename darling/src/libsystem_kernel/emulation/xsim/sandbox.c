@@ -22,7 +22,12 @@ struct sandbox_answer {
     uint64_t filter;
     char op[64];
 };
-static struct sandbox_answer answers[32];
+enum { SANDBOX_SETS = 8, SANDBOX_WAYS = 4 };
+struct sandbox_set {
+    struct sandbox_answer ways[SANDBOX_WAYS];
+    unsigned next;
+};
+static struct sandbox_set answers[SANDBOX_SETS];
 static xsim_local_mutex answers_lock=XSIM_LOCAL_MUTEX_INIT;
 
 void xsim_sandbox_postfork_child(void)
@@ -52,6 +57,20 @@ static bool sandbox_string(int pid,uint64_t address,char *out,size_t limit)
     return false;
 }
 
+// Called under answers_lock. Recheck on fill in case another RPC
+// populated this key while the lock was dropped.
+static struct sandbox_answer *sandbox_find(struct sandbox_set *set, int pid,
+        uint32_t generation, uint64_t filter, const char *op)
+{
+    for (unsigned i = 0; i < SANDBOX_WAYS; ++i) {
+        struct sandbox_answer *entry = &set->ways[i];
+        if (entry->pid == pid && entry->generation == generation &&
+            entry->filter == filter && !__builtin_strcmp(entry->op, op))
+            return entry;
+    }
+    return NULL;
+}
+
 static bool sandbox_cached(const char *policy,void *argument,int *status)
 {
     uint32_t generation=mach_sq_sandbox_gen();
@@ -77,11 +96,10 @@ static bool sandbox_cached(const char *policy,void *argument,int *status)
     if(limit && !sandbox_string(pid,q.argument,path,limit))return false;
     unsigned hash=(unsigned)q.filter;
     for(unsigned i=0;op[i];i++)hash=hash*33u+(unsigned char)op[i];
-    struct sandbox_answer *entry=&answers[hash%32];
+    struct sandbox_set *set=&answers[hash%SANDBOX_SETS];
     int unlocked=0;
     if(!atomic_compare_exchange_strong(&answers_lock,&unlocked,1))return false;
-    bool hit=entry->pid==pid && entry->generation==generation && entry->filter==q.filter &&
-             !__builtin_strcmp(entry->op,op);
+    bool hit=sandbox_find(set,pid,generation,q.filter,op)!=NULL;
     xsim_local_unlock(&answers_lock);
     uint64_t value=0;
     if(hit) {
@@ -95,8 +113,12 @@ static bool sandbox_cached(const char *policy,void *argument,int *status)
     *status=rpc(0,(uintptr_t)name,2,(uintptr_t)&q,0,0,&value);
     if(!*status && value==1 && mach_sq_sandbox_gen()==generation &&
        atomic_compare_exchange_strong(&answers_lock,&unlocked,1)) {
-        *entry=(struct sandbox_answer){pid,generation,q.filter,{0}};
-        __builtin_memcpy(entry->op,op,sizeof(op));
+        if(!sandbox_find(set,pid,generation,q.filter,op)) {
+            struct sandbox_answer *entry=&set->ways[set->next];
+            set->next=(set->next+1)%SANDBOX_WAYS;
+            *entry=(struct sandbox_answer){pid,generation,q.filter,{0}};
+            __builtin_memcpy(entry->op,op,sizeof(op));
+        }
         xsim_local_unlock(&answers_lock);
     }
     return true;

@@ -58,7 +58,7 @@ struct loop {
 #endif
     int ctl_retained,sched_priority;
     struct note_slab first_slab;
-    unsigned int slab_count;
+    unsigned int slab_count,fd_notes;
     struct xsim_kevent_qos pending[EVENTS];int count;
     struct xsim_workloop_lineage lineage;
 #ifdef XSIM_SYNC_IPC_BACKEND
@@ -100,6 +100,12 @@ _Static_assert(sizeof(struct ctl_params)==36,"XNU ctl layout");
 /* Intrusive registry: allocation, lookup and removal hold state_lock.
  * Entries never move while managers, callbacks or syscall users retain them. */
 static struct loop *loops;
+/* state_lock protects each loop's count. The global count also includes
+ * reservations made before kevent64, so the first add cannot race a close
+ * that removes its backend registration without detaching its note. */
+static _Atomic unsigned long active_fd_notes;
+static _Atomic uint64_t fast_closes; /* pid in high half, in-flight closes below */
+_Static_assert(ATOMIC_LONG_LOCK_FREE==2 && ATOMIC_LLONG_LOCK_FREE==2,"lock-free fd accounting");
 #ifdef XSIM_WORKLOOP_EVENT_WAIT
 static _Atomic unsigned long unannounced_work;
 #endif
@@ -222,10 +228,24 @@ static void free_extra_slabs(struct loop *loop)
     loop->slab_count=1;
     while(slab){struct note_slab *next=slab->next;free(slab);slab=next;}
 }
+/* A close can precede pthread_atfork registration. In a child forked that
+ * early, discard pins belonging to vanished parent threads before use. */
+static void prepare_fast_closes(int pid)
+{
+    uint64_t owner=(uint64_t)(uint32_t)pid<<32;
+    uint64_t state=atomic_load_explicit(&fast_closes,memory_order_acquire);
+    while((state>>32)!=(uint32_t)pid) {
+        if(atomic_compare_exchange_weak_explicit(&fast_closes,&state,owner,
+                                                 memory_order_acq_rel,memory_order_acquire))return;
+    }
+}
 void xsim_workloop_fork_prepare(void){lock();}
 void xsim_workloop_fork_parent(void){unlock();}
 void xsim_workloop_fork_child(void)
 {
+    int pid=(int)xsim_syscall(__NR_getpid,0,0,0,0,0,0);
+    atomic_store_explicit(&active_fd_notes,0,memory_order_release);
+    atomic_store_explicit(&fast_closes,(uint64_t)(uint32_t)pid<<32,memory_order_release);
     while(loops){struct loop *next=loops->next;
 #ifdef XSIM_WORKLOOP_EVENT_WAIT
         xsim_event_wait_close(&loops->event_wait);
@@ -239,7 +259,7 @@ void xsim_workloop_fork_child(void)
     for(struct servicer *s=idle_servicers,*next;s;s=next){next=s->next;free(s);}
     idle_servicers=0;idle_servicer_count=0;
     data_address=data_length=data_message_qos=data_auxiliary_length=0;
-    atomic_store_explicit(&registration_pid,(int)xsim_syscall(__NR_getpid,0,0,0,0,0,0),memory_order_relaxed);
+    atomic_store_explicit(&registration_pid,pid,memory_order_relaxed);
     /* This callback may run immediately after registration, before the
      * registering parent thread publishes its ready state. */
     atomic_store_explicit(&fork_registration,2,memory_order_release);
@@ -255,6 +275,7 @@ static void workloop_atfork_child(void){xsim_kqueue_spawn_child();xsim_workloop_
 static int register_fork_handlers(void)
 {
     int pid=(int)xsim_syscall(__NR_getpid,0,0,0,0,0,0),previous=atomic_load_explicit(&registration_pid,memory_order_acquire);
+    prepare_fast_closes(pid);
     if(previous && previous!=pid) {
         /* A fork during the initial registration cannot inherit any queue:
          * publication is forbidden until pthread_atfork has returned. */
@@ -294,8 +315,30 @@ static int priority_nice(unsigned long priority)
 }
 static struct loop *find(uint64_t id)
 {for(struct loop *loop=loops;loop;loop=loop->next)if(loop->id==id)return loop;return 0;}
+static int fd_filter(int filter){return filter==-1 || filter==-2 || filter==-13;}
+static void reserve_fd_note(struct loop *loop)
+{
+    /* The ordered increment/load pairs here and on close prevent both
+     * sides from observing zero. Never wait for a close taking state_lock. */
+    if(!atomic_fetch_add_explicit(&active_fd_notes,1,memory_order_seq_cst)) {
+        while((uint32_t)atomic_load_explicit(&fast_closes,memory_order_seq_cst))
+            xsim_syscall(__NR_sched_yield,0,0,0,0,0,0);
+    }
+    ++loop->fd_notes;
+}
+static void release_fd_note(struct loop *loop)
+{
+    --loop->fd_notes;
+    atomic_fetch_sub_explicit(&active_fd_notes,1,memory_order_release);
+}
 static void unlink_loop_locked(struct loop *loop)
-{for(struct loop **p=&loops;*p;p=&(*p)->next)if(*p==loop){*p=loop->next;return;}}
+{
+    for(struct loop **p=&loops;*p;p=&(*p)->next)if(*p==loop){
+        *p=loop->next;
+        if(loop->fd_notes)atomic_fetch_sub_explicit(&active_fd_notes,loop->fd_notes,memory_order_release);
+        return;
+    }
+}
 static struct note *find_note(struct loop *loop,uint64_t ident,int filter)
 {
     for(struct note_slab *slab=&loop->first_slab;slab;slab=slab->next)
@@ -319,22 +362,34 @@ static struct note *find_ordinary(struct loop *loop,const struct xsim_kevent_qos
     }
     return 0;
 }
-/* The caller owns the default queue's event lock. The named state lock also
- * spans the actual backend close so no registration or collection can race
- * between detachment and the corresponding terminal state. */
+/* The caller serializes the default queue. Always notify the backend,
+ * even with no named fd notes. Pin that fast path and recheck against
+ * reserve_fd_note(). Drop the pin before taking state_lock, which spans
+ * both backend deletion and terminal notification for live fd notes. */
 void xsim_workloop_closed_fd(int fd)
 {
+    if(!atomic_load_explicit(&active_fd_notes,memory_order_acquire)) {
+        if(atomic_load_explicit(&fork_registration,memory_order_acquire)!=2)
+            prepare_fast_closes(__darling_fast_getpid());
+        atomic_fetch_add_explicit(&fast_closes,1,memory_order_seq_cst);
+        int empty=!atomic_load_explicit(&active_fd_notes,memory_order_seq_cst);
+        if(empty)kqueue_closed_fd(fd);
+        atomic_fetch_sub_explicit(&fast_closes,1,memory_order_release);
+        if(empty)return;
+    }
     lock();
     kqueue_closed_fd(fd);
     for(struct loop *loop=loops;loop;loop=loop->next) {
+        if(!loop->fd_notes)continue;
         int changed=0;
         for(struct note_slab *slab=&loop->first_slab;slab;slab=slab->next) {
             for(int j=0;j<SLAB_CAPACITY;j++) {
                 struct note *note=&slab->notes[j];
                 if(!note->used || note->detached || note->event.ident!=(uint64_t)fd ||
-                   (note->event.filter!=-1 && note->event.filter!=-2 && note->event.filter!=-13))continue;
+                   !fd_filter(note->event.filter))continue;
                 if(note->vanish_requested)note->detached=1;
                 else *note=(struct note){0};
+                release_fd_note(loop);
                 changed=1;
             }
         }
@@ -664,7 +719,7 @@ static int ordinary_change(struct loop *loop,struct xsim_kevent_qos *event)
          * Exit status/details and legacy child tracking have no backend. */
         if(event->fflags&~0xe0000000U || event->ext[0] || event->ext[1])return 45;
     }
-    if(event->filter!=-1 && event->filter!=-2 && event->filter!=-4 && event->filter!=-5 && event->filter!=-6 && event->filter!=-7 && event->filter!=-8 && event->filter!=-9 && event->filter!=-10 && event->filter!=-13)return 45;
+    if(!fd_filter(event->filter) && event->filter!=-4 && event->filter!=-5 && event->filter!=-6 && event->filter!=-7 && event->filter!=-8 && event->filter!=-9 && event->filter!=-10)return 45;
     if((event->flags&0x200) && (event->flags&0x181)!=0x181)return 22;
     if(event->flags&DISABLE)event->flags&=~ENABLE;
     struct note *note=find_ordinary(loop,event);
@@ -710,11 +765,17 @@ static int ordinary_change(struct loop *loop,struct xsim_kevent_qos *event)
     struct event64 change={.ident=event->ident,.filter=event->filter,.flags=event->flags,
         .fflags=event->fflags,.data=event->data,.udata=event->udata,.ext={event->ext[0],event->ext[1]}};
     struct event64 receipt={0};
+    int reserved=!note->used && fd_filter(event->filter);
+    if(reserved)reserve_fd_note(loop);
     int result=kevent64(loop->descriptor,&change,1,&receipt,1,IMMEDIATE|ERROR_EVENTS,0);
-    if(result<0)return *__error();
-    if(result && (receipt.flags&ERROR) && receipt.data)return (int)receipt.data;
-    if(event->flags&DELETE)*note=(struct note){0};
-    else {
+    if(result<0 || (result && (receipt.flags&ERROR) && receipt.data)) {
+        if(reserved)release_fd_note(loop);
+        return result<0?*__error():(int)receipt.data;
+    }
+    if(event->flags&DELETE) {
+        *note=(struct note){0};
+        if(fd_filter(event->filter))release_fd_note(loop);
+    }else {
         int was_used=note->used;uint16_t registered_flags=note->event.flags;
         note->used=1;note->event=*event;
         if(!(event->flags&ADD) && was_used)note->event.flags=registered_flags;
@@ -769,7 +830,10 @@ static int collect(struct loop *loop,struct xsim_kevent_qos *output,int capacity
         output[count++]=delivered;
         if(event.flags&0x100)note->disabled=1;
         if(event.filter==-8 && (event.flags&0x190)==0x190)note->deferred=1;
-        if((event.flags&0x10) && (event.flags&0x180)!=0x180)*note=(struct note){0};
+        if((event.flags&0x10) && (event.flags&0x180)!=0x180) {
+            if(!note->detached && fd_filter(event.filter))release_fd_note(loop);
+            *note=(struct note){0};
+        }
         /* Level-triggered descriptors remain ready until the recipient
          * consumes them. Deliver one such event per callback/poll rather
          * than repeatedly report the same unread readiness in this drain. */

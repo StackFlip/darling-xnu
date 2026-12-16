@@ -15,6 +15,7 @@ build_test() {
         "$here/wave3-$1.c" "${@:2}" -o "$work/$1"
     (cd "$work" && ulimit -c 0 && timeout 15 "./$1")
 }
+build_test ulock xsim/ulock.c
 sig=src/linux_premigration/signal/sigexc.c
 sed -n '/^struct sigexc_thread_state$/,/^#define SIGEXC_SLOT_SIGNAL_MASK/p;
     /^static uintptr_t sigexc_slot(/,/^static struct sigexc_thread_state[*] thread_state(/{ /^static struct sigexc_thread_state[*] thread_state(/!p; }

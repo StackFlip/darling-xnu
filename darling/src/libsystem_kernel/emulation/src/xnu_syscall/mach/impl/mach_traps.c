@@ -100,6 +100,15 @@ static int ool_free_collect(const mach_msg_header_t* msg, mach_msg_size_t send_s
 		return 0;
 	if (send_size < sizeof(mach_msg_header_t) + sizeof(mach_msg_body_t))
 		return -1;
+	// A fault in an inline send can bring us here with unreadable descriptors.
+	// Only inspect a bounded, fault-checked prefix. Leave longer lists to XNU.
+	union { mach_msg_header_t header; uint64_t words[36]; } snapshot;
+	size_t bytes = send_size < sizeof(snapshot) ? send_size : sizeof(snapshot);
+	struct iovec local = {&snapshot, bytes}, remote = {(void*)msg, bytes};
+	if (LINUX_SYSCALL6(__NR_process_vm_readv, __darling_fast_getpid(), &local, 1, &remote, 1, 0) != (long)bytes)
+		return -1;
+	msg = &snapshot.header;
+	send_size = (mach_msg_size_t)bytes;
 	const mach_msg_body_t* body = (const mach_msg_body_t*) (msg + 1);
 	const uint8_t* d = (const uint8_t*) (body + 1);
 	const uint8_t* end = (const uint8_t*) msg + send_size;
@@ -202,7 +211,7 @@ retry:
 					1L,
 					0L);
 				if (n == (long)copy_size) {
-					unsigned char* rcv_bytes = (unsigned char*)effective_rcv;
+					unsigned char rcv_bytes[44];
 					mach_msg_header_t reply_hdr;
 					static const unsigned char kNdrReply[8] = {0, 0, 0, 0, 1, 0, 0, 0};
 					int32_t ret_code = 0;
@@ -218,7 +227,11 @@ retry:
 					if (rcv_size >= 44U) {
 						__builtin_memset(rcv_bytes + 36, 0, 8U);
 					}
-					return MACH_MSG_SUCCESS;
+					size_t reply_size = rcv_size >= 44U ? 44U : 36U;
+					struct iovec local = {rcv_bytes, reply_size}, remote = {effective_rcv, reply_size};
+					long copied = LINUX_SYSCALL6(__NR_process_vm_writev, __darling_fast_getpid(),
+						&local, 1, &remote, 1, 0);
+					return copied == (long)reply_size ? MACH_MSG_SUCCESS : MACH_RCV_INVALID_DATA;
 				}
 			}
 		}

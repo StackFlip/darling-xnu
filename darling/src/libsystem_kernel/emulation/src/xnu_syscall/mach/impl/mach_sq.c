@@ -337,6 +337,11 @@ bool mach_sq_thread_state_clean(uint32_t* death_gen_out)
 	return !__atomic_load_n(&sq_view.s->hdr.thread_state_dirty, __ATOMIC_ACQUIRE);
 }
 
+uint32_t mach_sq_sandbox_gen(void)
+{
+	return sq_task_state_ready() ? __atomic_load_n(&sq_view.s->hdr.sandbox_state_gen, __ATOMIC_ACQUIRE) : 0;
+}
+
 bool mach_sq_cs_state_gen(uint32_t* cs_gen_out)
 {
 	if (!sq_task_state_ready())
@@ -356,6 +361,16 @@ struct thread_scan {
 	xsim_port_batch_t pending;
 };
 static struct thread_scan scans[SCAN_SLOTS];
+
+void mach_sq_scan_start(void)
+{
+	int tid = (int)LINUX_SYSCALL0(__NR_gettid);
+	if (tid <= 0) return;
+	struct thread_scan* scan = &scans[(unsigned)tid % SCAN_SLOTS];
+	int owner = __atomic_load_n(&scan->owner, __ATOMIC_ACQUIRE);
+	if (owner == tid || owner == -tid)
+		__atomic_compare_exchange_n(&scan->owner, &owner, 0, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
 
 static struct thread_scan* scan_acquire(bool create)
 {
@@ -501,6 +516,8 @@ static bool scan_state(const __Request__thread_get_state_t* req, void* dst,
 	mach_msg_trailer_t tail = { MACH_MSG_TRAILER_FORMAT_0, trailer };
 	__builtin_memcpy(out.bytes + STATE_SIZE, &tail, sizeof(tail));
 	*result = sq_copyout(dst, out.bytes, STATE_SIZE + trailer) ? MACH_MSG_SUCCESS : MACH_RCV_INVALID_DATA;
+	if (*result == MACH_MSG_SUCCESS)
+		__atomic_fetch_add(&sq_view.q->synthesized_hits, 1, __ATOMIC_RELAXED);
 	scan->next_get_idx = i + 1;
 	scan_release(scan, *result == MACH_MSG_SUCCESS);
 	return true;
@@ -516,7 +533,7 @@ bool mach_sq_scan_request(const mach_msg_header_t* msg, mach_msg_option_t option
 			sq_task_state_ready()) {
 		__Request__thread_get_state_t req;
 		if (sq_copyin(&req, msg, send_size) && scan_header(&req.Head, reply)) {
-			if (req.Head.msgh_id == 3603 && send_size == sizeof(req) &&
+			if (GET_RCV_ELEMENTS(option) == MACH_RCV_TRAILER_NULL && req.Head.msgh_id == 3603 && send_size == sizeof(req) &&
 					scan_state(&req, dst, rcv_size, option, result))
 				return true;
 			if (req.Head.msgh_id == 3402 && send_size == sizeof(__Request__task_threads_t) &&
@@ -557,6 +574,8 @@ static void scan_postfork(void)
 {
 	for (unsigned i = 0; i < SCAN_SLOTS; ++i)
 		__atomic_store_n(&scans[i].owner, 0, __ATOMIC_RELAXED);
+	extern void xsim_sandbox_postfork_child(void);
+	xsim_sandbox_postfork_child();
 	xsim_csops_postfork_child();
 }
 #endif

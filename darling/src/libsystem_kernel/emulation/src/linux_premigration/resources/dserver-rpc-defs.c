@@ -267,6 +267,8 @@ _Static_assert(sizeof(struct xsim_mach_inline_reply_hdr) == 16, "unexpected inli
 #if defined(__x86_64__) && !defined(VARIANT_DYLD)
 #include <darlingserver/port-batch.h>
 
+// Both custom RPCs use the shared receive hook, which consumes S2C calls
+// before returning the final reply. Keep room for its largest message and fd.
 int xsim_dserver_rpc_port_batch(const xsim_port_batch_t* batch)
 {
 	size_t length = xsim_port_batch_size(batch->count);
@@ -458,7 +460,14 @@ retry_receive:
 			return dserver_rpc_hooks_get_communication_error_status();
 		}
 		if (recv_len > 0) {
+#ifdef __NR_process_vm_writev
+			struct iovec local = {reply_msg.bytes + sizeof(struct xsim_mach_inline_reply_hdr), recv_len};
+			struct iovec remote = {effective_rcv, recv_len};
+			if (LINUX_SYSCALL6(__NR_process_vm_writev, __darling_fast_getpid(), &local, 1, &remote, 1, 0) != recv_len)
+				return 0x10004008; // MACH_RCV_INVALID_DATA
+#else
 			dserver_rpc_hooks_memcpy(effective_rcv, reply_msg.bytes + sizeof(struct xsim_mach_inline_reply_hdr), recv_len);
+#endif
 		}
 		return reply_msg.hdr.base.header.code;
 	}

@@ -92,6 +92,10 @@ long sys_bsdthread_register(void* thread_start, void* wqthread, int pthsize,
 void pthread_entry_point_wrapper(void* self, int thread_port, void* funptr,
 		void* funarg, unsigned long stack_addr, unsigned int flags)
 {
+#if defined(__x86_64__) && !defined(VARIANT_DYLD)
+	extern void mach_sq_scan_start(void);
+	mach_sq_scan_start();
+#endif
 	sigexc_thread_setup();
 
 	set_thread_handles((uintptr_t) self);
@@ -183,6 +187,10 @@ void pthread_entry_point_wrapper(void* self, int thread_port, void* funptr,
 void wqueue_entry_point_wrapper(void* self, int thread_port, void* stackaddr,
 		void* item, int reuse, int nevents)
 {
+#if defined(__x86_64__) && !defined(VARIANT_DYLD)
+	extern void mach_sq_scan_start(void);
+	mach_sq_scan_start();
+#endif
 	sigexc_thread_setup();
 	set_thread_handles((uintptr_t) self);
 	wqueue_entry_point_asm_jump(self, thread_port, stackaddr, item, reuse, nevents);

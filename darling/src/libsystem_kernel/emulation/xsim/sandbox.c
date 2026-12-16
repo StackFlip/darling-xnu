@@ -11,9 +11,105 @@ static int rpc(unsigned operation,uint64_t policy,int request,uint64_t address,u
     int result=xsim_sandbox_rpc(operation,policy,request,address,token,pid,value);
     return result==-32 || result==-70 || result==-74 || result>0 || result < -1000 ? -5:result;
 }
+#if defined(__x86_64__) && !defined(VARIANT_DYLD)
+#include "local_mutex.h"
+#include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
+
+struct sandbox_query { uint64_t result,pid,operation,filter,argument,control; };
+struct sandbox_answer {
+    int pid;
+    uint32_t generation;
+    uint64_t filter;
+    char op[64];
+};
+static struct sandbox_answer answers[32];
+static xsim_local_mutex answers_lock=XSIM_LOCAL_MUTEX_INIT;
+
+void xsim_sandbox_postfork_child(void)
+{
+    xsim_local_reset(&answers_lock);
+    __builtin_memset(answers,0,sizeof(answers));
+}
+
+static bool sandbox_copy(int pid,void *local,uint64_t remote,size_t size,bool write)
+{
+    struct {void *base;size_t size;} here={local,size},there={(void *)remote,size};
+    return xsim_syscall(write?__NR_process_vm_writev:__NR_process_vm_readv,
+                        pid,&here,1,&there,1,0)==(long)size;
+}
+
+static bool sandbox_string(int pid,uint64_t address,char *out,size_t limit)
+{
+    if(!address || address>UINT64_MAX-limit)return false;
+    for(size_t offset=0;offset<limit;) {
+        size_t n=4096-((address+offset)&4095);
+        if(n>limit-offset)n=limit-offset;
+        if(!sandbox_copy(pid,out+offset,address+offset,n,false))return false;
+        for(size_t i=0;i<n;i++)
+            if(!out[offset+i])return offset+i!=0;
+        offset+=n;
+    }
+    return false;
+}
+
+static bool sandbox_cached(const char *policy,void *argument,int *status)
+{
+    uint32_t generation=mach_sq_sandbox_gen();
+    if(!generation)return false;
+    int pid=__darling_fast_getpid();
+    struct sandbox_query q;
+    char name[8],op[64]={0},path[4096];
+    if(pid<=0 || !sandbox_copy(pid,&q,(uintptr_t)argument,sizeof(q),false) ||
+       q.pid!=(uint64_t)pid || q.control>31 || !q.result || (q.result&7) ||
+       !sandbox_copy(pid,name,(uintptr_t)policy,sizeof(name),false) ||
+       __builtin_memcmp(name,"Sandbox",8) || !sandbox_string(pid,q.operation,op,sizeof(op)))return false;
+
+    // Match the server's string bounds. Unknown and numeric filters stay remote.
+    size_t limit;
+    switch(q.filter) {
+        case 0: if(q.argument)return false; limit=0;break;
+        case 1: case 0x1c: case 0x2d: limit=4096;break;
+        case 6: case 7: limit=1024;break;
+        case 5: case 0x13: case 0x19: case 0x1b: case 0x21: case 0x22: case 0x32: case 0x45:
+            limit=256;break;
+        default:return false;
+    }
+    if(limit && !sandbox_string(pid,q.argument,path,limit))return false;
+    unsigned hash=(unsigned)q.filter;
+    for(unsigned i=0;op[i];i++)hash=hash*33u+(unsigned char)op[i];
+    struct sandbox_answer *entry=&answers[hash%32];
+    int unlocked=0;
+    if(!atomic_compare_exchange_strong(&answers_lock,&unlocked,1))return false;
+    bool hit=entry->pid==pid && entry->generation==generation && entry->filter==q.filter &&
+             !__builtin_strcmp(entry->op,op);
+    xsim_local_unlock(&answers_lock);
+    uint64_t value=0;
+    if(hit) {
+        if(mach_sq_sandbox_gen()!=generation || !sandbox_copy(pid,&value,q.result,8,true))return false;
+        *status=0;
+        return true;
+    }
+    // Have the server authorize the exact key we will remember.
+    q.operation=(uintptr_t)op;
+    if(limit)q.argument=(uintptr_t)path;
+    *status=rpc(0,(uintptr_t)name,2,(uintptr_t)&q,0,0,&value);
+    if(!*status && value==1 && mach_sq_sandbox_gen()==generation &&
+       atomic_compare_exchange_strong(&answers_lock,&unlocked,1)) {
+        *entry=(struct sandbox_answer){pid,generation,q.filter,{0}};
+        __builtin_memcpy(entry->op,op,sizeof(op));
+        xsim_local_unlock(&answers_lock);
+    }
+    return true;
+}
+#endif
+
 long xsim_sys_sandbox_ms(const char *policy,int request,void *argument)
 {
     uint64_t value=0;
+#if defined(__x86_64__) && !defined(VARIANT_DYLD)
+    int status;
+    if(request==2 && sandbox_cached(policy,argument,&status))return status;
+#endif
     return rpc(0,(uintptr_t)policy,request,(uintptr_t)argument,0,0,&value);
 }
 static struct {int read,write,active;} gates[32];

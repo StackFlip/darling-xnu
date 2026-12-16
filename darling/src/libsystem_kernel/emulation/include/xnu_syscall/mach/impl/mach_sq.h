@@ -36,6 +36,8 @@ bool mach_sq_scan_request(const mach_msg_header_t* msg, mach_msg_option_t option
 		bool* capture, mach_msg_return_t* result);
 void mach_sq_scan_reply(const void* dst, mach_port_name_t reply, uint32_t generation);
 bool mach_sq_scan_deallocate(mach_port_name_t target, mach_port_name_t name, int* result);
+uint32_t mach_sq_sandbox_gen(void);
+void mach_sq_scan_start(void);
 void mach_sq_scan_end(void);
 #else
 static inline void mach_sq_scan_end(void) {}

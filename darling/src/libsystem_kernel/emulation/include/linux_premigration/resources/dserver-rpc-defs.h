@@ -101,6 +101,12 @@ long __dserver_rpc_guest_recvmsg(int socket, dserver_rpc_hooks_msghdr_t* message
 #endif
 
 static long int dserver_rpc_hooks_send_message(int socket, const dserver_rpc_hooks_msghdr_t* message) {
+#if defined(__x86_64__) && !defined(VARIANT_DYLD)
+	// A flush holds its scan slot with a negative owner, so its own send
+	// and nested signal sends cannot recursively submit the same names.
+	extern void mach_sq_scan_end(void);
+	mach_sq_scan_end();
+#endif
 #ifdef LINUX_ABI_GUEST_BIG_ENDIAN
 	return __dserver_rpc_guest_sendmsg(socket, message, 0);
 #elif defined(__NR_socketcall)
@@ -239,6 +245,7 @@ retry:
 			// handle it
 			switch (callhdr->s2c_number) {
 				case dserver_s2c_msgnum_mmap: {
+					if (ret < sizeof(dserver_s2c_call_mmap_t)) return -LINUX_EBADMSG;
 					dserver_s2c_call_mmap_t* mmap_call = out_message->msg_iov->iov_base;
 					uint64_t call_ret;
 					dserver_s2c_reply_mmap_t reply = {
@@ -289,17 +296,20 @@ retry:
 						reply.address = call_ret;
 					}
 
+					do {
 #ifdef __NR_socketcall
-					ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+						ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #else
-					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+						ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #endif
+					} while (ret == -LINUX_EINTR);
 					if (ret < 0) {
 						return ret;
 					}
 				} break;
 
 				case dserver_s2c_msgnum_munmap: {
+					if (ret < sizeof(dserver_s2c_call_munmap_t)) return -LINUX_EBADMSG;
 					dserver_s2c_call_munmap_t* munmap_call = out_message->msg_iov->iov_base;
 					int call_ret;
 					dserver_s2c_reply_munmap_t reply = {
@@ -321,17 +331,20 @@ retry:
 						reply.return_value = call_ret;
 					}
 
+					do {
 #ifdef __NR_socketcall
-					ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+						ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #else
-					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+						ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #endif
+					} while (ret == -LINUX_EINTR);
 					if (ret < 0) {
 						return ret;
 					}
 				} break;
 
 				case dserver_s2c_msgnum_mprotect: {
+					if (ret < sizeof(dserver_s2c_call_mprotect_t)) return -LINUX_EBADMSG;
 					dserver_s2c_call_mprotect_t* mprotect_call = out_message->msg_iov->iov_base;
 					int call_ret;
 					dserver_s2c_reply_mprotect_t reply = {
@@ -353,17 +366,20 @@ retry:
 						reply.return_value = call_ret;
 					}
 
+					do {
 #ifdef __NR_socketcall
-					ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+						ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #else
-					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+						ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #endif
+					} while (ret == -LINUX_EINTR);
 					if (ret < 0) {
 						return ret;
 					}
 				} break;
 
 				case dserver_s2c_msgnum_msync: {
+					if (ret < sizeof(dserver_s2c_call_msync_t)) return -LINUX_EBADMSG;
 					dserver_s2c_call_msync_t* msync_call = out_message->msg_iov->iov_base;
 					int call_ret;
 					dserver_s2c_reply_msync_t reply = {
@@ -385,11 +401,13 @@ retry:
 						reply.return_value = call_ret;
 					}
 
+					do {
 #ifdef __NR_socketcall
-					ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+						ret = LINUX_SOCKETCALL(LINUX_SYS_SENDTO, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #else
-					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+						ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
 #endif
+					} while (ret == -LINUX_EINTR);
 					if (ret < 0) {
 						return ret;
 					}

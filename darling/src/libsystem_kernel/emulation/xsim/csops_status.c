@@ -16,9 +16,9 @@ static xsim_local_mutex cache_lock = XSIM_LOCAL_MUTEX_INIT;
 static _Atomic uint32_t write_epoch;
 static struct {
     int32_t pid;
-    uint32_t generation, epoch, flags, blob_size;
+    uint32_t generation, epoch, flags, blob_size[2];
     bool have_flags;
-    unsigned char blob[16384];
+    unsigned char blob[2][131072];
 } cache;
 
 void xsim_csops_postfork_child(void)
@@ -35,7 +35,7 @@ static bool copy_answer(void *output, const void *bytes, size_t length)
 
 static bool cached_self(int32_t pid, uint32_t op, void *output, size_t size, int *result)
 {
-    if ((op != 0 && op != 7) || !output || (op == 7 && size < 8))
+    if ((op != 0 && op != 7 && op != 16) || !output || (op && size < 8))
         return false;
     int32_t self = __darling_fast_getpid();
     if (self <= 0 || (pid && pid != self))
@@ -56,12 +56,14 @@ static bool cached_self(int32_t pid, uint32_t op, void *output, size_t size, int
         cache.generation = generation;
         cache.epoch = epoch;
         cache.have_flags = false;
-        cache.blob_size = 0;
+        cache.blob_size[0] = cache.blob_size[1] = 0;
     }
 
-    void *data = op ? (void *)cache.blob : (void *)&cache.flags;
-    if (op ? !cache.blob_size : !cache.have_flags) {
-        size_t capacity = op && size > sizeof(cache.blob) ? sizeof(cache.blob) : size;
+    unsigned slot = op == 16;
+    uint32_t *length_out = &cache.blob_size[slot];
+    void *data = op ? (void *)cache.blob[slot] : (void *)&cache.flags;
+    if (op ? !*length_out : !cache.have_flags) {
+        size_t capacity = op && size > sizeof(cache.blob[slot]) ? sizeof(cache.blob[slot]) : size;
         *result = xsim_csops_status_rpc(pid, op, (uintptr_t)data, capacity, 0, false);
         if (*result) {
             // An undersized blob request needs the server's length header.
@@ -79,20 +81,20 @@ static bool cached_self(int32_t pid, uint32_t op, void *output, size_t size, int
             cache.have_flags = true;
         } else {
             uint32_t length;
-            __builtin_memcpy(&length, cache.blob + 4, sizeof(length));
+            __builtin_memcpy(&length, cache.blob[slot] + 4, sizeof(length));
             length = __builtin_bswap32(length);
             if (!length) length = 8; // no entitlements: eight zero bytes
             if (length < 8 || length > capacity)
                 goto done;
-            cache.blob_size = length;
+            *length_out = length;
         }
     }
-    if (op && size < cache.blob_size) {
-        uint32_t header[2] = {0, __builtin_bswap32(cache.blob_size)};
+    if (op && size < *length_out) {
+        uint32_t header[2] = {0, __builtin_bswap32(*length_out)};
         handled = copy_answer(output, header, sizeof(header));
         *result = -34;
     } else {
-        handled = copy_answer(output, data, op ? cache.blob_size : sizeof(cache.flags));
+        handled = copy_answer(output, data, op ? *length_out : sizeof(cache.flags));
         *result = 0;
     }
 done:

@@ -5,6 +5,7 @@
  * real ipc_kmsg queue; the kernel owns their copyin/copyout and lifetime.
  */
 #include "mach_msg2.h"
+#include <mach/message.h>
 #include "xsim_linux_compat.h"
 
 extern int mach_msg_overwrite_trap(void *,uint32_t,uint32_t,uint32_t,
@@ -15,7 +16,7 @@ extern int xsim_mach_msg_aux_transport(void *,uint32_t,uint32_t,uint32_t,uint32_
 enum {
     SEND=1, RECEIVE=2, SEND_INTERRUPT=0x40, RECEIVE_INTERRUPT=0x400,
     SYNC_WAIT=0x4000, COMPLEX=0x80000000u,
-    INVALID_SEND_DATA=0x10000002, TOO_SMALL=0x10000008,
+    INVALID_SEND_DATA=0x10000002, TOO_SMALL=0x10000008, TOO_LARGE=0x1000000e,
     INVALID_SEND_OPTIONS=0x10000013, INVALID_RECEIVE_ARGS=0x10004013,
     INVALID_RECEIVE_DATA=0x10004008,
     SEND_INTERRUPTED=0x10000007, RECEIVE_INTERRUPTED=0x10004005,
@@ -28,7 +29,7 @@ enum {
 static int copy_memory(void *destination,const void *source,unsigned long length,int write_remote) {
     struct {void *base;unsigned long length;} local={write_remote?(void *)source:destination,length},
         remote={write_remote?destination:(void *)source,length};
-    int pid=(int)xsim_syscall(__NR_getpid,0,0,0,0,0,0);
+    int pid=__darling_fast_getpid();
     int result=(int)xsim_syscall(write_remote?__NR_process_vm_writev:__NR_process_vm_readv,pid,&local,1,&remote,1,0);
     return result==(int)length;
 }
@@ -41,7 +42,10 @@ int mach_msg2_internal(void *data, uint64_t options, uint64_t bits_and_send_size
         return options&SEND ? INVALID_SEND_OPTIONS : INVALID_RECEIVE_ARGS;
     }
     if (!(options&(SEND|RECEIVE))) return 0;
-    if (!data) return options&SEND ? INVALID_SEND_DATA : INVALID_RECEIVE_ARGS;
+    if (!data && (options&VECTOR || !(options&SEND)))
+        return options&SEND ? INVALID_SEND_DATA : INVALID_RECEIVE_ARGS;
+    int receive_error=0;
+    union { struct xsim_mach_header header; uint64_t words[32]; } snapshot;
     struct xsim_mach_header *message=data;
     void *receive_message=data;
     void *receive_auxiliary=0;
@@ -57,7 +61,11 @@ int mach_msg2_internal(void *data, uint64_t options, uint64_t bits_and_send_size
             count=send_size;
         }
         if (options&RECEIVE) {
-            if (!receive_size || receive_size>2) return INVALID_RECEIVE_ARGS;
+            if (!receive_size || receive_size>2) {
+                if (!(options&SEND)) return INVALID_RECEIVE_ARGS;
+                receive_error=INVALID_RECEIVE_ARGS;
+                receive_size=0;
+            }
             if (receive_size>count) count=receive_size;
         }
         struct xsim_mach_vector vectors[2]={0};
@@ -73,8 +81,10 @@ int mach_msg2_internal(void *data, uint64_t options, uint64_t bits_and_send_size
         if ((options&RECEIVE) && receive_size==2) {
             receive_auxiliary=(void *)(uintptr_t)(vectors[1].receive_address ?
                 vectors[1].receive_address:vectors[1].data);
-            if (!receive_auxiliary || vectors[1].receive_size<8) return INVALID_RECEIVE_ARGS;
-            receive_auxiliary_size=vectors[1].receive_size;
+            if (!receive_auxiliary || vectors[1].receive_size<8) {
+                if (!(options&SEND)) return INVALID_RECEIVE_ARGS;
+                receive_error=INVALID_RECEIVE_ARGS;
+            } else receive_auxiliary_size=vectors[1].receive_size;
         }
         message=(void *)(uintptr_t)vectors[0].data;
         receive_message=(void *)(uintptr_t)(vectors[0].receive_address ?
@@ -83,25 +93,36 @@ int mach_msg2_internal(void *data, uint64_t options, uint64_t bits_and_send_size
         receive_size=vectors[0].receive_size;
     }
     if (options&SEND) {
-        if (!message) return INVALID_SEND_DATA;
-        if (send_size<sizeof(*message)) return TOO_SMALL;
+        if (send_size<sizeof(*message) || (send_size&3)) return TOO_SMALL;
         uint32_t bits=(uint32_t)bits_and_send_size;
-        if ((bits&COMPLEX) && send_size<sizeof(*message)+sizeof(uint32_t)) {
-            return TOO_SMALL;
-        }
+        uint32_t descriptors=(uint32_t)descriptors_and_receive_port;
+        // ipc_init.c reserves one quarter of IPC_KMSG_MAX_SPACE for expansion.
+        if (send_size>48u*1024*1024-MAX_TRAILER_SIZE || (!(bits&COMPLEX) && descriptors)) return TOO_LARGE;
+        size_t prefix_size=sizeof(*message)+((bits&COMPLEX)?4:0);
+        if (send_size<prefix_size || descriptors>(send_size-prefix_size)/12) return TOO_SMALL;
+        if (!message && send_size>sizeof(*message)) return INVALID_SEND_DATA;
         struct xsim_mach_header header={bits,send_size,(uint32_t)remote_and_local,
                    (uint32_t)(remote_and_local>>32),(uint32_t)voucher_and_id,
                    (int32_t)(voucher_and_id>>32)};
-        if (!copy_memory(message,&header,sizeof(header),1)) return INVALID_SEND_DATA;
-        if (bits&COMPLEX) {
-            uint32_t count=(uint32_t)descriptors_and_receive_port;
-            if (!copy_memory(message+1,&count,sizeof(count),1)) return INVALID_SEND_DATA;
-        }
+        struct { struct xsim_mach_header header; uint32_t count; } prefix={header,descriptors};
+        if (send_size<=sizeof(snapshot)) {
+            // The packed registers supply the entire prefix. Copy only the
+            // remaining body, with a separate receive address for replies.
+            size_t body=send_size-prefix_size;
+            uintptr_t base=(uintptr_t)message;
+            if (body && (base>UINTPTR_MAX-send_size ||
+                !copy_memory((char *)&snapshot+prefix_size,(void *)(base+prefix_size),body,0)))
+                return INVALID_SEND_DATA;
+            __builtin_memcpy(&snapshot,&prefix,prefix_size);
+            message=&snapshot.header;
+        } else if (!copy_memory(message,&prefix,prefix_size,1)) return INVALID_SEND_DATA;
     }
+    if (receive_error) options&=~(uint64_t)(RECEIVE|SYNC_WAIT);
     if ((options&RECEIVE) && !receive_message) return INVALID_RECEIVE_ARGS;
     uint32_t flags=(uint32_t)options&~(SEND_INTERRUPT|RECEIVE_INTERRUPT);
     uint32_t receive_port=(uint32_t)(descriptors_and_receive_port>>32);
     uint32_t priority=(uint32_t)(receive_size_and_priority>>32);
+    if ((flags&(SYNC_WAIT|SEND))==SYNC_WAIT) priority=(uint32_t)remote_and_local;
     int has_auxiliary=send_auxiliary_size||receive_auxiliary_size;
 #define TRAP(sz) (has_auxiliary ? xsim_mach_msg_aux_transport(message,flags,sz,receive_size, \
     receive_port,(uint32_t)timeout,priority,receive_message,send_auxiliary, \
@@ -120,5 +141,5 @@ int mach_msg2_internal(void *data, uint64_t options, uint64_t bits_and_send_size
         } while (result==RECEIVE_INTERRUPTED);
     }
 #undef TRAP
-    return result;
+    return result ? result : receive_error;
 }

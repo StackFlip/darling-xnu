@@ -53,21 +53,7 @@ extern void xsim_sys_renameatx_np(void);
 extern void xsim_sys_kqueue_workloop_ctl(void);
 #include <darling/emulation/xnu_syscall/bsd/bsd_syscall_table.h>
 #include <stdint.h>
-#include <stddef.h>
 #include <darling/emulation/conversion/duct_errno.h>
-
-// Optional process management probes have no Darling implementation.
-static long sys_pid_suspend(int pid) { (void)pid; return -ENOSYS; }
-static long sys_pid_resume(int pid) { (void)pid; return -ENOSYS; }
-static long sys_memorystatus_control(uint32_t command, int pid, uint32_t flags, void* buffer, size_t size)
-{
-	(void)command;
-	(void)pid;
-	(void)flags;
-	(void)buffer;
-	(void)size;
-	return -ENOSYS;
-}
 
 /* No Darwin persona subsystem exists in Darling; return -ENOSYS directly
  * without logging Unimplemented syscall (494) via __unknown_syscall. */
@@ -82,6 +68,7 @@ static long sys_persona(uint32_t operation, uint32_t flags, void* info, void* id
 	return -ENOSYS;
 }
 
+#include <stddef.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
@@ -985,9 +972,6 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[431] = sys_fileport_makefd,
 #endif
 	[432] = sys_audit_session_port,
-	[433] = sys_pid_suspend,
-	[434] = sys_pid_resume,
-	[440] = sys_memorystatus_control,
 	[441] = sys_guarded_open_np,
 	[442] = sys_guarded_close_np,
 	[443] = sys_guarded_kqueue_np,

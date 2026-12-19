@@ -12,6 +12,7 @@ extern int xsim_original___ulock_wait2(uint32_t, void *, uint64_t, uint64_t, uin
 extern int xsim_original___ulock_wake(uint32_t, void *, uint64_t);
 struct waiters { void *address;unsigned int active; };
 static struct waiters waiting[256];
+static unsigned int overflow_waiters;
 static atomic_flag waiting_lock=ATOMIC_FLAG_INIT;
 static void lock(void) { while(atomic_flag_test_and_set_explicit(&waiting_lock,memory_order_acquire)) {} }
 static void unlock(void) { atomic_flag_clear_explicit(&waiting_lock,memory_order_release); }
@@ -23,11 +24,22 @@ static int enter(void *address)
         if(!waiting[i].active && empty<0)empty=i;
     }
     if(empty>=0)waiting[empty]=(struct waiters){address,1};
+    else ++overflow_waiters;
     unlock();return empty;
 }
 static unsigned int leave(int index)
 {
-    lock();unsigned int remaining=--waiting[index].active;unlock();return remaining;
+    lock();
+    unsigned int remaining;
+    if(index<0) {
+        --overflow_waiters;
+        remaining=1u;
+    } else {
+        unsigned int active=--waiting[index].active;
+        unsigned int overflow=overflow_waiters;
+        remaining=active+(overflow>0?1u:0u);
+    }
+    unlock();return remaining;
 }
 static long result(long value, uint32_t operation)
 {
@@ -48,7 +60,6 @@ static int finish_wait(int index, int raw, uint32_t operation)
 int xsim_ulock_wait(uint32_t operation,void *address,uint64_t value,uint32_t timeout)
 {
     int index = enter(address);
-    if (index < 0) return (int)result(-35, operation);
     int raw = xsim_original___ulock_wait(operation | XNU_ULF_NO_ERRNO, address, value, timeout);
     return finish_wait(index, raw, operation);
 }
@@ -60,7 +71,6 @@ int __ulock_wait2(uint32_t operation, void *address, uint64_t value, uint64_t ti
             address, value, timeout, value2), operation);
 
     int index = enter(address);
-    if (index < 0) return (int)result(-35, operation);
     int raw = xsim_original___ulock_wait2(operation | XNU_ULF_NO_ERRNO, address, value, timeout, value2);
     return finish_wait(index, raw, operation);
 }

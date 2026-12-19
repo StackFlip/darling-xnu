@@ -37,6 +37,7 @@ extern int xsim_original_mach_vm_purgable_control(uint32_t, uint64_t, int, int *
 extern int xsim_original_mach_make_memory_entry_64(uint32_t, uint64_t *, uint64_t, int,
                                                    uint32_t *, uint32_t);
 extern int xsim_original___ulock_wait(uint32_t, void *, uint64_t, uint32_t);
+extern int xsim_original___ulock_wait2(uint32_t, void *, uint64_t, uint64_t, uint64_t);
 extern int xsim_original___ulock_wake(uint32_t, void *, uint64_t);
 extern uint64_t xsim_original_mach_generate_activity_id(uint32_t, int, uint64_t *);
 extern int xsim_original_host_create_mach_voucher_trap(uint32_t, void *, int, uint32_t *);
@@ -82,6 +83,12 @@ __attribute__((visibility("default")))
 int __ulock_wait(uint32_t operation, void *addr, uint64_t value, uint32_t timeout)
 {
     return xsim_original___ulock_wait(operation, addr, value, timeout);
+}
+
+__attribute__((visibility("default")))
+int __ulock_wait2(uint32_t operation, void *addr, uint64_t value, uint64_t timeout, uint64_t value2)
+{
+    return xsim_original___ulock_wait2(operation, addr, value, timeout, value2);
 }
 
 __attribute__((visibility("default")))

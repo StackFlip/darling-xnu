@@ -5,8 +5,10 @@
  * a caller requesting errno may touch it. */
 #include <stdint.h>
 #include <stdatomic.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/psynch/ulock_wait.h>
 extern int *__error(void);
 extern int xsim_original___ulock_wait(uint32_t, void *, uint64_t, uint32_t);
+extern int xsim_original___ulock_wait2(uint32_t, void *, uint64_t, uint64_t, uint64_t);
 extern int xsim_original___ulock_wake(uint32_t, void *, uint64_t);
 struct waiters { void *address;unsigned int active; };
 static struct waiters waiting[256];
@@ -29,28 +31,42 @@ static unsigned int leave(int index)
 }
 static long result(long value, uint32_t operation)
 {
-    if (operation & 0x01000000U) return value;
+    if (operation & XNU_ULF_NO_ERRNO) return value;
     if (value < 0) {
         *__error() = (int)-value;
         return -1;
     }
     return value;
 }
+static int finish_wait(int index, int raw, uint32_t operation)
+{
+    unsigned int remaining = leave(index);
+    /* Both a wake and a value mismatch return 1 from the futex handler.
+     * Count outstanding calls across both wait entry points. */
+    return (int)result(raw == 1 ? (int)remaining : raw, operation);
+}
 int xsim_ulock_wait(uint32_t operation,void *address,uint64_t value,uint32_t timeout)
 {
-    int index=enter(address);
-    if(index<0)return (int)result(-35,operation);
-    long raw=xsim_original___ulock_wait(operation|0x01000000U,address,value,timeout);
-    unsigned int remaining=leave(index);
-    /* The pinned handler converts both real futex wake and value mismatch to
-     * a constant1. Return actual remaining wait calls instead of that invented
-     * waiter count. No registry lock is held while the kernel waits. */
-    if(raw==1)raw=remaining;
-    return (int)result(raw,operation);
+    int index = enter(address);
+    if (index < 0) return (int)result(-35, operation);
+    int raw = xsim_original___ulock_wait(operation | XNU_ULF_NO_ERRNO, address, value, timeout);
+    return finish_wait(index, raw, operation);
+}
+int __ulock_wait2(uint32_t operation, void *address, uint64_t value, uint64_t timeout, uint64_t value2)
+{
+    /* A process-local table cannot rule out waiters in another process. */
+    if (xnu_ulock_op_is_shared(operation & XNU_UL_OPCODE_MASK))
+        return (int)result(xsim_original___ulock_wait2(operation | XNU_ULF_NO_ERRNO,
+            address, value, timeout, value2), operation);
+
+    int index = enter(address);
+    if (index < 0) return (int)result(-35, operation);
+    int raw = xsim_original___ulock_wait2(operation | XNU_ULF_NO_ERRNO, address, value, timeout, value2);
+    return finish_wait(index, raw, operation);
 }
 int xsim_ulock_wake(uint32_t operation,void *address,uint64_t value)
 {
-    return (int)result(xsim_original___ulock_wake(operation|0x01000000U,address,value),operation);
+    return (int)result(xsim_original___ulock_wake(operation|XNU_ULF_NO_ERRNO,address,value),operation);
 }
 int __ulock_wait(uint32_t operation,void *address,uint64_t value,uint32_t timeout)
 {

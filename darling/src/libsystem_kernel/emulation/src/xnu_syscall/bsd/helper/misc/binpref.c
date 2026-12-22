@@ -38,8 +38,9 @@
 // universal binary, mostly the PowerPC half under Rosetta. Without a list of its own, a start in a process that has an
 // affinity uses [affinity, CPU_TYPE_ANY]. A PowerPC process has the affinity PowerPC from its start: the programs it
 // starts stay PowerPC when they have a PowerPC half (inference from Rosetta's behaviour, as the maintainer specified).
-// An ARM64 process likewise starts the ARM64 half when it set no affinity: without that, the programs a translated ARM64
-// process starts on an x86-64 host would be the host's half. On an ARM64 host this is the regular order already.
+// An ARM64 or x86-64 process likewise starts the half of its own architecture when it set no affinity: without that, the
+// programs a translated process starts would be the host's half. On a host of that architecture this is the regular order
+// already.
 
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/binpref.h>
 
@@ -139,6 +140,8 @@ static cpu_type_t exec_affinity = 0;
 // The architecture to prefer when no affinity is set. It is not an affinity: sysctl.proc_exec_affinity still reads 0.
 #if defined(__arm64__)
 #define DEFAULT_EXEC_TYPE CPU_TYPE_ARM64
+#elif defined(__x86_64__)
+#define DEFAULT_EXEC_TYPE CPU_TYPE_X86_64
 #else
 #define DEFAULT_EXEC_TYPE 0
 #endif

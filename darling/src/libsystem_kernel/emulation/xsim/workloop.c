@@ -695,9 +695,6 @@ static int ordinary_change(struct loop *loop,struct xsim_kevent_qos *event)
 {
     if(event->xflags || event->ext[2] || event->ext[3])return 45;
     if(event->filter==-5) {
-        _simple_dprintf(2,"xsim_proc ident=%llu flags=0x%x fflags=0x%x xflags=0x%x ext0=%llu ext1=%llu\n",
-            (unsigned long long)event->ident,event->flags,event->fflags,event->xflags,
-            (unsigned long long)event->ext[0],(unsigned long long)event->ext[1]);
         /* The server delivers actual fork, exec and process-death events.
          * Exit status/details and legacy child tracking have no backend. */
         if(event->fflags&~0xe0000000U || event->ext[0] || event->ext[1])return 45;

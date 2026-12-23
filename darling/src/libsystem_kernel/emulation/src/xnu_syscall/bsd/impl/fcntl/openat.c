@@ -88,6 +88,29 @@ long sys_openat_dprotected_np(int fd, const char* path, int flags, int protectio
 	return file;
 }
 
+// O_SHLOCK and O_EXLOCK: open() returns with the file locked as by flock(), and truncates it only then.
+// Without O_NONBLOCK it waits for the lock. Returns the descriptor, or an error after closing it.
+static int lock_opened(int file, int flags, bool cancelable)
+{
+	int operation = (flags & BSD_O_EXLOCK) ? 2 /* LOCK_EX */ : 1 /* LOCK_SH */;
+	if (flags & BSD_O_NONBLOCK)
+		operation |= 4 /* LOCK_NB */;
+
+	int result = LINUX_SYSCALL_C(cancelable, __NR_flock, file, operation);
+	// Only regular files have a size to truncate; open() ignores O_TRUNC for the others.
+	if (result >= 0 && (flags & BSD_O_TRUNC))
+	{
+		result = LINUX_SYSCALL(__NR_ftruncate, file, 0);
+		if (result == -LINUX_EINVAL)
+			result = 0;
+	}
+	if (result >= 0)
+		return file;
+
+	LINUX_SYSCALL(__NR_close, file);
+	return result;
+}
+
 long sys_openat_common(int fd, const char* filename, int flags, unsigned int mode, bool cancelable)
 {
 	int ret, linux_flags;
@@ -95,6 +118,9 @@ long sys_openat_common(int fd, const char* filename, int flags, unsigned int mod
 		return -EFAULT;
 
 	linux_flags = oflags_bsd_to_linux(flags);
+	bool locked = flags & (BSD_O_SHLOCK | BSD_O_EXLOCK);
+	if (locked)
+		linux_flags &= ~LINUX_O_TRUNC;
 
 	if (sizeof(void*) == 4)
 	{
@@ -154,6 +180,8 @@ long sys_openat_common(int fd, const char* filename, int flags, unsigned int mod
 	} else {
 		ret = LINUX_SYSCALL_C(cancelable, __NR_openat, vc.dfd, vc.path, linux_flags, mode);
 	}
+	if (ret >= 0 && locked)
+		ret = lock_opened(ret, flags, cancelable);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 #ifndef VARIANT_DYLD

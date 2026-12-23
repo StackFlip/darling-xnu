@@ -43,7 +43,7 @@ extern void kqueue_closed_fd(int);
 #define kevent64 kevent64_impl
 #define close kqueue_close
 extern void _simple_dprintf(int,const char *,...);
-enum {SLAB_CAPACITY=64,MAX_NOTE_SLABS=64,EVENTS=32,ADD=1,DELETE=2,ENABLE=4,DISABLE=8,RECEIPT=0x40,ERROR=0x4000,
+enum {SLAB_CAPACITY=64,MAX_NOTE_SLABS=64,EVENTS=32,ADD=1,DELETE=2,ENABLE=4,DISABLE=8,RECEIPT=0x40,UDATA_SPECIFIC=0x100,ERROR=0x4000,
       WORKLOOP=0x400,IMMEDIATE=1,ERROR_EVENTS=2,MUST_EXIST=0x20000,MUST_NOT_EXIST=0x40000,
       REQUEST=1,SYNC_WAIT=4,SYNC_WAKE=8,UPDATE_QOS=0x10,END_OWNER=0x20,
       DISCOVER_OWNER=0x80,IGNORE_STALE=0x100,WORKLOOP_FILTER=-17};
@@ -315,7 +315,7 @@ static int priority_nice(unsigned long priority)
 }
 static struct loop *find(uint64_t id)
 {for(struct loop *loop=loops;loop;loop=loop->next)if(loop->id==id)return loop;return 0;}
-static int fd_filter(int filter){return filter==-1 || filter==-2 || filter==-13;}
+static int fd_filter(int filter){return filter==-1 || filter==-2 || filter==-4 || filter==-13;}
 static void reserve_fd_note(struct loop *loop)
 {
     /* The ordered increment/load pairs here and on close prevent both
@@ -356,8 +356,8 @@ static struct note *find_ordinary(struct loop *loop,const struct xsim_kevent_qos
         for(int i=0;i<SLAB_CAPACITY;i++) {
             struct note *note=&slab->notes[i];
             if(!note->used || note->event.ident!=event->ident || note->event.filter!=event->filter)continue;
-            if((event->flags&0x80)!=(note->event.flags&0x80))continue;
-            if(!(event->flags&0x80) || event->udata==note->event.udata)return note;
+            if((event->flags&UDATA_SPECIFIC)!=(note->event.flags&UDATA_SPECIFIC))continue;
+            if(!(event->flags&UDATA_SPECIFIC) || event->udata==note->event.udata)return note;
         }
     }
     return 0;
@@ -755,9 +755,10 @@ static int ordinary_change(struct loop *loop,struct xsim_kevent_qos *event)
         wake_loop(loop);return 0;
     }
     if(!note) {
-        /* The linked engine keys live notes by ident/filter. Distinct live
-         * udata registrations are unsupported, rather than silently merged. */
-        for(struct note_slab *slab=&loop->first_slab;slab;slab=slab->next)
+        /* The linked engine keeps one live note per udata for descriptors, but
+         * keys the other filters by ident/filter only. Distinct live udata
+         * registrations of those are unsupported, not silently merged. */
+        if(!fd_filter(event->filter))for(struct note_slab *slab=&loop->first_slab;slab;slab=slab->next)
             for(int i=0;i<SLAB_CAPACITY;i++)if(slab->notes[i].used && !slab->notes[i].detached &&
                 slab->notes[i].event.ident==event->ident && slab->notes[i].event.filter==event->filter)return 45;
         note=empty_note(loop);if(!note)return 12;

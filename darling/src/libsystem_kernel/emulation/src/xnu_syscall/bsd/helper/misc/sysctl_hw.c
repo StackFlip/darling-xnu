@@ -30,6 +30,8 @@ extern kern_return_t host_info(mach_port_name_t host, int itype, void* hinfo, ma
 enum {
 	_HW_PHYSICAL_CPU = 1000,
 	_HW_PHYSICAL_CPU_MAX,
+	_HW_NPERFLEVELS,
+	_HW_PERFLEVEL0,
 	_HW_LOGICAL_CPU,
 	_HW_LOGICAL_CPU_MAX,
 	_HW_CPUTYPE,
@@ -45,6 +47,7 @@ enum {
 	_HW_CPUFAMILY,
 };
 
+static sysctl_handler(handle_nperflevels);
 static sysctl_handler(handle_ncpu);
 static sysctl_handler(handle_activecpu);
 static sysctl_handler(handle_physicalcpu);
@@ -67,7 +70,14 @@ sysctl_handler(handle_model)
 {
 	const dserver_platform_identity_t* identity = platform_identity();
 
-	if (!identity || identity->model[0] == '\0')
+	// a server that keeps no identity: its default models (platform-identity.cpp)
+	if (!identity)
+#if defined(__aarch64__)
+		return copyout_string("Mac14,2", (char*) old, oldlen);
+#else
+		return copyout_string("MacBookPro16,1", (char*) old, oldlen);
+#endif
+	if (identity->model[0] == '\0')
 		return -ENOENT;
 	return copyout_string(identity->model, (char*) old, oldlen);
 }
@@ -364,7 +374,19 @@ static const struct known_sysctl sysctls_hw_optional[] = {
 };
 #endif
 
+// Linux does not say which CPUs are of which kind, so all are of one level, as on Intel Macs. XNU registers these with
+// OID_AUTO.
+static const struct known_sysctl sysctls_hw_perflevel0[] = {
+	{ .oid = 1, .type = CTLTYPE_INT, .exttype = "I", .name = "physicalcpu", .handler = handle_physicalcpu },
+	{ .oid = 2, .type = CTLTYPE_INT, .exttype = "I", .name = "physicalcpu_max", .handler = handle_physicalcpu_max },
+	{ .oid = 3, .type = CTLTYPE_INT, .exttype = "I", .name = "logicalcpu", .handler = handle_logicalcpu },
+	{ .oid = 4, .type = CTLTYPE_INT, .exttype = "I", .name = "logicalcpu_max", .handler = handle_logicalcpu_max },
+	{ .oid = -1 }
+};
+
 const struct known_sysctl sysctls_hw[] = {
+	{ .oid = _HW_NPERFLEVELS, .type = CTLTYPE_INT, .exttype = "I", .name = "nperflevels", .handler = handle_nperflevels },
+	{ .oid = _HW_PERFLEVEL0, .type = CTLTYPE_NODE, .exttype = "", .name = "perflevel0", .subctls = sysctls_hw_perflevel0 },
 	{ .oid = HW_NCPU, .type = CTLTYPE_INT, .exttype = "", .name = "ncpu", .handler = handle_ncpu },
 	{ .oid = HW_AVAILCPU, .type = CTLTYPE_INT, .exttype = "", .name = "activecpu", .handler = handle_activecpu },
 	// XNU registers HW_AVAILCPU only as "activecpu"; this older Darling name is still queried by Darling's Foundation
@@ -416,6 +438,13 @@ static const struct host_basic_info* gethostinfo(void)
 }
 
 // the maximum number of CPUs that could be available this boot
+sysctl_handler(handle_nperflevels)
+{
+	sysctl_handle_size(sizeof(int));
+	*((int*) old) = 1;
+	return 0;
+}
+
 sysctl_handler(handle_ncpu)
 {
 	sysctl_handle_size(sizeof(int));

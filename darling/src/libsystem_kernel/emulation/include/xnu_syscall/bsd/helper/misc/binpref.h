@@ -32,12 +32,15 @@
 #define BINPREF_HEADER_SIZE 1024
 
 // Whether starting a file whose first bytes are header[0..length) honours the preferences prefs (a list of
-// BINPREF_COUNT cpu types that ends at its first 0; the first entry is not 0). Returns 0, or -EBADARCH if the file is
+// BINPREF_COUNT cpu types that ends at its first 0; the first entry is not 0) and their subtypes (CPU_SUBTYPE_ANY for
+// any). Returns 0, or -EBADARCH if the file is
 // universal and none of the listed architectures is in it. Any other file is accepted.
-int binpref_check_header(const unsigned char* header, size_t length, const cpu_type_t prefs[BINPREF_COUNT]);
+int binpref_check_header(const unsigned char* header, size_t length, const cpu_type_t prefs[BINPREF_COUNT],
+	const cpu_subtype_t subtypes[BINPREF_COUNT]);
 
 // The same for the file at path. A file that cannot be read is accepted: the exec reports it.
-int binpref_check_file(const char* path, const cpu_type_t prefs[BINPREF_COUNT]);
+int binpref_check_file(const char* path, const cpu_type_t prefs[BINPREF_COUNT],
+	const cpu_subtype_t subtypes[BINPREF_COUNT]);
 
 // The exec affinity of this process: the architecture of a universal binary that the programs it starts prefer, or 0
 // for none. Set: returns the previous value. A child made by fork has the value of its parent.

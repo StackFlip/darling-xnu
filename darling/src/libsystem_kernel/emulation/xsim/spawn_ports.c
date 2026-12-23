@@ -167,7 +167,6 @@ long xsim_spawn_ports_invoke(xsim_spawn_backend original,int *pid,const char *pa
            attr.no_smt||attr.tecs||attr.platform||(attr.options & ~XSIM_SPAWN_OPTION_DATALESS_IOPOLICY)||
            attr.mac_extensions||attr.coalition_info||attr.persona_info||
            attr.posix_cred_info||attr.subsystem_root_path)return -45;
-        for(int i=0;i<4;i++)if(attr.subcpuprefs[i]!=-1)return -45;
         uint32_t names[MAX_ACTIONS];
         for(int i=0;i<header.count;i++) {
             if(actions[i].type!=3)return -45;

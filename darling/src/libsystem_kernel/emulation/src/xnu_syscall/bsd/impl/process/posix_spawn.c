@@ -575,17 +575,21 @@ no_fork:
 			//__simple_kprintf("act count (on finish): %d\n", desc->factp->psfa_act_count);
 		}
 
-		// The architectures the caller wants (posix_spawnattr_setbinpref_np), or else the exec affinity of this
+		// The architectures the caller wants (posix_spawnattr_setbinpref_np, _setarchpref_np), or else the exec affinity of this
 		// process. mldr chooses the slice from them (__mldr_bprefs); a list none of whose entries is in a
 		// universal binary fails the spawn here, as it fails in the kernel.
-		char binprefs[64];
+		char binprefs[96];
+		static const cpu_subtype_t any_subtypes[BINPREF_COUNT] = {
+			CPU_SUBTYPE_ANY, CPU_SUBTYPE_ANY, CPU_SUBTYPE_ANY, CPU_SUBTYPE_ANY };
 		cpu_type_t affinity_prefs[BINPREF_COUNT];
 		const cpu_type_t* prefs = NULL;
+		const cpu_subtype_t* subtypes = any_subtypes;
 
 		if (desc && desc->attrp && desc->attrp->psa_binprefs[0])
 		{
 			prefs = (const cpu_type_t*) desc->attrp->psa_binprefs;
-			ret = binpref_check_file(path, prefs);
+			subtypes = (const cpu_subtype_t*) desc->attrp->psa_subcpuprefs;
+			ret = binpref_check_file(path, prefs, subtypes);
 			if (ret < 0)
 				goto fail;
 		}
@@ -610,7 +614,8 @@ no_fork:
 			// +1 for our new entry
 			new_envp = (char**) __builtin_alloca((env_len + 1) * sizeof(char*));
 
-			__simple_sprintf(binprefs, "__mldr_bprefs=%x,%x,%x,%x", prefs[0], prefs[1], prefs[2], prefs[3]);
+			__simple_sprintf(binprefs, "__mldr_bprefs=%x,%x,%x,%x,%x,%x,%x,%x", prefs[0], prefs[1], prefs[2], prefs[3],
+				subtypes[0], subtypes[1], subtypes[2], subtypes[3]);
 
 			new_envp[0] = binprefs;
 			for (i = 0; i < env_len; i++)

@@ -24,8 +24,25 @@ struct xnu__posix_spawnattr
 	int psa_binprefs[4];
 	int psa_pcontrol;
 	int psa_apptype;
+	unsigned long long psa_cpumonitor_percent;
+	unsigned long long psa_cpumonitor_interval;
+	unsigned long long psa_reserved;
+	short psa_jetsam_flags;
+	int psa_priority;
+	int psa_memlimit_active;
+	int psa_memlimit_inactive;
+	unsigned long long psa_qos_clamp;
+	int psa_darwin_role;
+	int psa_thread_limit;
+	unsigned long long psa_max_addr;
+	_Bool psa_no_smt;
+	_Bool psa_tecs;
+	int psa_platform;
+	int psa_subcpuprefs[4];
 	/* more fields that we don't support anyway */
 };
+// struct _posix_spawnattr of bsd/sys/spawn_internal.h, the same for every architecture up to its pointers
+_Static_assert(__builtin_offsetof(struct xnu__posix_spawnattr, psa_subcpuprefs) == 0x70, "psa_subcpuprefs");
 typedef struct xnu__posix_spawnattr* xnu_posix_spawnattr_t;
 
 struct xnu__psfa_action

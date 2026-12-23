@@ -30,6 +30,9 @@
 // unmatched entry starts the regular choice. A file that is not universal is not checked here: macOS 26 starts it
 // whatever the list says, 10.14 refuses a mismatch, and Darling follows the more permissive one.
 //
+// posix_spawnattr_setarchpref_np(3) also gives the subtype of each architecture. A slice then matches only with that
+// subtype, compared without the feature bits, as binary_match() in bsd/kern/kern_exec.c does.
+//
 // The exec affinity is the documented way (Universal Binary Programming Guidelines, appendix on Rosetta, the
 // sysctlbyname call "sysctl.proc_exec_affinity") to make the programs a process starts prefer one architecture of a
 // universal binary, mostly the PowerPC half under Rosetta. Without a list of its own, a start in a process that has an
@@ -57,7 +60,16 @@ static unsigned int be32(const unsigned char* p)
 	return ((unsigned int) p[0] << 24) | ((unsigned int) p[1] << 16) | ((unsigned int) p[2] << 8) | p[3];
 }
 
-int binpref_check_header(const unsigned char* header, size_t length, const cpu_type_t prefs[BINPREF_COUNT])
+static int subtype_matches(cpu_subtype_t subtype, cpu_subtype_t wanted)
+{
+	const unsigned int features = CPU_SUBTYPE_MASK;
+
+	return ((unsigned int) wanted | features) == (unsigned int) CPU_SUBTYPE_ANY ||
+		(((unsigned int) subtype ^ (unsigned int) wanted) & ~features) == 0;
+}
+
+int binpref_check_header(const unsigned char* header, size_t length, const cpu_type_t prefs[BINPREF_COUNT],
+	const cpu_subtype_t subtypes[BINPREF_COUNT])
 {
 	unsigned int magic, count, width;
 
@@ -88,7 +100,9 @@ int binpref_check_header(const unsigned char* header, size_t length, const cpu_t
 
 		for (unsigned int j = 0; j < count; j++)
 		{
-			if ((cpu_type_t) be32(header + 8 + (size_t) j * width) == pref)
+			const unsigned char* slice = header + 8 + (size_t) j * width;
+
+			if ((cpu_type_t) be32(slice) == pref && subtype_matches((cpu_subtype_t) be32(slice + 4), subtypes[i]))
 				return 0;
 		}
 	}
@@ -96,7 +110,8 @@ int binpref_check_header(const unsigned char* header, size_t length, const cpu_t
 	return -EBADARCH;
 }
 
-int binpref_check_file(const char* path, const cpu_type_t prefs[BINPREF_COUNT])
+int binpref_check_file(const char* path, const cpu_type_t prefs[BINPREF_COUNT],
+	const cpu_subtype_t subtypes[BINPREF_COUNT])
 {
 	unsigned char header[BINPREF_HEADER_SIZE];
 	int fd = sys_open_nocancel(path, BSD_O_RDONLY, 0);
@@ -109,7 +124,7 @@ int binpref_check_file(const char* path, const cpu_type_t prefs[BINPREF_COUNT])
 	if (got < 0)
 		return 0;
 
-	return binpref_check_header(header, (size_t) got, prefs);
+	return binpref_check_header(header, (size_t) got, prefs, subtypes);
 }
 
 #if defined(__ppc__)

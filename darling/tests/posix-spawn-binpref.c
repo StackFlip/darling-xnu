@@ -5,6 +5,8 @@
 //  - the first architecture of the list that the universal file has is used;
 //  - none of them in the file: the spawn fails with EBADARCH;
 //  - CPU_TYPE_ANY in the list: the regular choice for what is left;
+//  - posix_spawnattr_setarchpref_np(3): an entry also names a subtype, and only a slice of that subtype matches it;
+//    CPU_SUBTYPE_ANY matches every subtype (binary_match() in bsd/kern/kern_exec.c);
 //  - the exec affinity names the architecture the programs this process starts prefer.
 // Behaviour of a file that is not universal: macOS 26 starts it whatever the list says, Mac OS X 10.14 refuses a list
 // that does not name its architecture with EBADARCH. Darling follows the former (the more permissive one).
@@ -53,7 +55,7 @@ static void put32(unsigned char* p, uint32_t v)
 }
 
 // Writes dir/fat: this program as the slice of its own architecture, and a few zero bytes as a PowerPC64 slice
-static bool make_fat(const char* self, const char* out, cpu_type_t* own_type)
+static bool make_fat(const char* self, const char* out, cpu_type_t* own_type, cpu_subtype_t* own_subtype)
 {
 	struct mach_header mh;
 	struct stat st;
@@ -71,6 +73,7 @@ static bool make_fat(const char* self, const char* out, cpu_type_t* own_type)
 	size = (uint32_t) st.st_size;
 	second = offset + ((size + 4095) & ~4095u);
 	*own_type = mh.cputype;
+	*own_subtype = mh.cpusubtype & ~CPU_SUBTYPE_MASK;
 
 	put32(head, 0xcafebabe);
 	put32(head + 4, 2);
@@ -101,9 +104,10 @@ static bool make_fat(const char* self, const char* out, cpu_type_t* own_type)
 	return close(fd) == 0;
 }
 
-// Starts path with the list (nothing if count is 0) and returns the error number of posix_spawn(), or, if the child
+// Starts path with the list (nothing if count is 0), and its subtypes unless they are NULL, and returns the error number of posix_spawn(), or, if the child
 // started, 1000 + its exit status
-static int spawn_with(const char* path, const cpu_type_t* list, size_t count, short flags)
+static int spawn_with_subtypes(const char* path, const cpu_type_t* list, const cpu_subtype_t* subtypes, size_t count,
+	short flags)
 {
 	posix_spawnattr_t attr;
 	char* args[] = { (char*) path, (char*) "child", NULL };
@@ -114,8 +118,13 @@ static int spawn_with(const char* path, const cpu_type_t* list, size_t count, sh
 	posix_spawnattr_init(&attr);
 	if (flags)
 		posix_spawnattr_setflags(&attr, flags);
-	if (count > 0 && (posix_spawnattr_setbinpref_np(&attr, count, (cpu_type_t*) list, &used) != 0 || used != count))
-		return -1;
+	if (count > 0) {
+		const int set = subtypes == NULL
+			? posix_spawnattr_setbinpref_np(&attr, count, (cpu_type_t*) list, &used)
+			: posix_spawnattr_setarchpref_np(&attr, count, (cpu_type_t*) list, (cpu_subtype_t*) subtypes, &used);
+		if (set != 0 || used != count)
+			return -1;
+	}
 	rc = posix_spawn(&pid, path, NULL, &attr, args, environ);
 	posix_spawnattr_destroy(&attr);
 	if (rc != 0)
@@ -125,11 +134,17 @@ static int spawn_with(const char* path, const cpu_type_t* list, size_t count, sh
 	return 1000 + (WIFEXITED(status) ? WEXITSTATUS(status) : 255);
 }
 
+static int spawn_with(const char* path, const cpu_type_t* list, size_t count, short flags)
+{
+	return spawn_with_subtypes(path, list, NULL, count, flags);
+}
+
 int main(int argc, char** argv)
 {
 	char dir[] = "/tmp/binpref-XXXXXX";
 	char fat[64 + sizeof(dir)];
 	cpu_type_t own, list[4], old;
+	cpu_subtype_t own_subtype, subtypes[4];
 	size_t size;
 	int rc;
 
@@ -141,7 +156,7 @@ int main(int argc, char** argv)
 		return 2;
 	}
 	snprintf(fat, sizeof(fat), "%s/fat", dir);
-	check(make_fat(argv[0], fat, &own), "a universal file of this program and a PowerPC64 slice is made");
+	check(make_fat(argv[0], fat, &own, &own_subtype), "a universal file of this program and a PowerPC64 slice is made");
 	if (failures)
 		return 1;
 
@@ -161,6 +176,18 @@ int main(int argc, char** argv)
 	list[0] = CPU_TYPE_ARM;
 	list[1] = CPU_TYPE_POWERPC;
 	check(spawn_with(fat, list, 2, 0) == EBADARCH, "a list of several entries without a match fails with EBADARCH");
+
+	// subtypes: 0x7f is no subtype of any architecture
+	list[0] = own;
+	subtypes[0] = own_subtype;
+	check(spawn_with_subtypes(fat, list, subtypes, 1, 0) == 1000, "the subtype of the slice starts it");
+	subtypes[0] = CPU_SUBTYPE_ANY;
+	check(spawn_with_subtypes(fat, list, subtypes, 1, 0) == 1000, "CPU_SUBTYPE_ANY starts it");
+	subtypes[0] = 0x7f;
+	check(spawn_with_subtypes(fat, list, subtypes, 1, 0) == EBADARCH, "another subtype fails with EBADARCH");
+	list[1] = own;
+	subtypes[1] = own_subtype;
+	check(spawn_with_subtypes(fat, list, subtypes, 2, 0) == 1000, "an entry of another subtype is skipped");
 
 	// CPU_TYPE_ANY leaves the choice to the regular order
 	list[0] = CPU_TYPE_ARM;

@@ -47,11 +47,15 @@ static inline bool darling_tsd_trap_decode(uint32_t insn, uint32_t* reg)
 	return true;
 }
 
+// Size of a thread's TSD array on ARM64: 512 external and 256 internal keys (libpthread's types_internal.h).
+// Linux never maps an address this low for a program that did not ask for it.
+#define DARLING_TSD_SIZE (768ULL * 8)
+
 // Decodes unmodified Darwin ARM64 TSD access sequences that fault with
 // SIGSEGV near NULL on Linux/aarch64 because hardware TPIDRRO_EL0 reads as 0:
 //   mrs xN, TPIDRRO_EL0
 //   [optional: and xN, xN, #~7 (0x927DF000) / #0xfffffffffff8 (0x927DB000) / mov xM, xN]
-//   ldr{,u} {w,x}M, [xN, #imm]
+//   ldr{,u} {w,x}M, [xN, #imm]  or  ldr {w,x}M, [xN, {w,x}K{, extend #scale}] (libdyld's __tlv_get_addr)
 // Inspects up to `count` instructions ending at the faulting PC instruction,
 // verifying `cur_reg` traces directly back to `mrs xK, TPIDRRO_EL0` without
 // intervening branches/calls or writes to `cur_reg`.
@@ -65,7 +69,7 @@ static inline bool darling_tpidrro_sigsegv_decode(
 	uint64_t* out_offset,
 	bool* out_is_64bit)
 {
-	if (!insns || count == 0 || fault_addr >= 4096ULL)
+	if (!insns || count == 0 || fault_addr >= DARLING_TSD_SIZE)
 		return false;
 
 	uint32_t insn = insns[count - 1];
@@ -86,6 +90,18 @@ static inline bool darling_tpidrro_sigsegv_decode(
 			return false;
 		is_64 = (insn & 0x40000000u) != 0;
 		offset = (uint64_t)simm9;
+	} else if ((insn & 0xBFE00C00u) == 0xB8600800u) {
+		// The load has not run, so the index register still has its value. Register 31 is XZR here.
+		uint32_t rm = (insn >> 16) & 0x1Fu;
+		uint64_t index = rm == 31 ? 0 : regs[rm];
+		is_64 = (insn & 0x40000000u) != 0;
+		switch ((insn >> 13) & 7u) {
+			case 2: index = (uint32_t)index; break;                    // UXTW
+			case 3: case 7: break;                                     // LSL, SXTX
+			case 6: index = (uint64_t)(int64_t)(int32_t)index; break;  // SXTW
+			default: return false;
+		}
+		offset = (insn & 0x1000u) ? index << (is_64 ? 3 : 2) : index;
 	} else {
 		return false;
 	}

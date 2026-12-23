@@ -1180,8 +1180,8 @@ void restart_if_in_restartable_range(struct linux_ucontext* ctxt)
 }
 
 #if defined(__aarch64__) || defined(__arm64__)
-// Emulates unmodified Darwin ARM64 binaries (e.g. dyld_sim) whose `mrs xN,
-// TPIDRRO_EL0; and xN, xN, #~7; ldr wM, [xN, #imm]` faults near address 0 on
+// Emulates unmodified Darwin ARM64 binaries (dyld_sim, the simulator's libdyld) whose `mrs xN,
+// TPIDRRO_EL0; and xN, xN, #~7; ldr wM, [xN, <offset>]` faults near address 0 on
 // Linux/aarch64 because Linux clears EL0 TPIDRRO_EL0.
 static bool emulate_arm64_sigsegv_tpidrro(const struct linux_siginfo* info, struct linux_ucontext* ctxt)
 {
@@ -1189,7 +1189,7 @@ static bool emulate_arm64_sigsegv_tpidrro(const struct linux_siginfo* info, stru
 		return false;
 
 	uint64_t fault_addr = (uint64_t)(uintptr_t)info->si_addr;
-	if (fault_addr >= 4096ULL)
+	if (fault_addr >= DARLING_TSD_SIZE)
 		return false;
 
 	struct linux_gregset* regs = &ctxt->uc_mcontext.gregs;

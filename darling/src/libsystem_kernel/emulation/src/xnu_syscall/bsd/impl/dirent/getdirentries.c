@@ -86,17 +86,16 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
 	// bounded, so this doesn't blow up the stack
 	char buf[GETDIRENTRIES_HOST_BUF_MAX];
 
-	if (basep)
-		*basep = 0;
-
-	// The offset before the read, needed only when the caller's buffer may be
-	// too small for the first record.
-	if (len < BSD_DIRENT_LARGEST_RECORD)
+	// The offset before the read: telldir() and seekdir() return to it, and it
+	// is needed when the caller's buffer may be too small for the first record.
+	if (basep || len < BSD_DIRENT_LARGEST_RECORD)
 	{
 		start = LINUX_SYSCALL(__NR_lseek, fd, 0, LINUX_SEEK_CUR);
 		if (start < 0)
 			return errno_linux_to_bsd(start);
 	}
+	if (basep)
+		*basep = start;
 
 	ret = LINUX_SYSCALL(__NR_getdents64, fd, buf, getdirentries_host_len(len));
 	if (ret < 0)
@@ -145,17 +144,16 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
 	// bounded, so this doesn't blow up the stack
 	char buf[GETDIRENTRIES_HOST_BUF_MAX];
 
-	if (basep)
-		*basep = 0;
-
-	// The offset before the read, needed only when the caller's buffer may be
-	// too small for the first record.
-	if (len < BSD_DIRENT_LARGEST_RECORD)
+	// The offset before the read: telldir() and seekdir() return to it, and it
+	// is needed when the caller's buffer may be too small for the first record.
+	if (basep || len < BSD_DIRENT_LARGEST_RECORD)
 	{
 		start = LINUX_SYSCALL(__NR_lseek, fd, 0, LINUX_SEEK_CUR);
 		if (start < 0)
 			return errno_linux_to_bsd(start);
 	}
+	if (basep)
+		*basep = start;
 
 	ret = LINUX_SYSCALL(__NR_getdents64, fd, buf, getdirentries_host_len(len));
 	if (ret < 0)
@@ -179,7 +177,7 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
 		bsd->d_ino = l64->d_ino;
 		bsd->d_type = l64->d_type;
 		bsd->d_namlen = slen;
-		bsd->d_seekoff = 0;
+		bsd->d_seekoff = l64->d_off;
 		bsd->d_reclen = reclen;
 		strcpy(bsd->d_name, l64->d_name);
 

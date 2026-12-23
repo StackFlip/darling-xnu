@@ -7,13 +7,13 @@
 
 long __unknown_syscall(int nr, ...)
 {
-	__simple_printf("Unimplemented syscall (%d)\n", nr);
+	__simple_fprintf(2, "Unimplemented syscall (%d)\n", nr);
 	return -ENOSYS;
 }
 
 long __unknown_syscall_machdep(int nr, ...)
 {
-	__simple_printf("Unimplemented machdep trap (%d)\n", nr);
+	__simple_fprintf(2, "Unimplemented machdep trap (%d)\n", nr);
 	return -ENOSYS;
 }
 

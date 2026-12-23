@@ -437,8 +437,9 @@ long __attribute__((visibility("default"))) sys_execve(const char* fname, const 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
-	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary)
-	ret = dserver_rpc_checkout(dserver_execve_pipe[0], is_script || is_macho);
+	// send a copy of the read end to the server (along with whether or not we're executing another Darling-managed binary,
+	// and its path, which is the path of this process from the moment the execve succeeds)
+	ret = dserver_rpc_checkout(dserver_execve_pipe[0], is_script || is_macho, vc.path, strlen(vc.path));
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 

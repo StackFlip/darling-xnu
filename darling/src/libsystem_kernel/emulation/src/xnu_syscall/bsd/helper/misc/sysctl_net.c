@@ -99,7 +99,7 @@ static int xsim_iflist(int af, void *old, unsigned long *oldlen, int is_iflist2)
 			if (n_seen < XSIM_NET_MAX_IFACES)
 				seen_ifidx[n_seen++] = iface->if_index;
 
-			size_t name_len = xsim_net_strnlen(iface->name, sizeof(iface->name));
+			size_t name_len = xsim_net_strnlen(iface->guest_name, sizeof(iface->guest_name));
 			size_t mac_len = iface->has_mac ? 6u : 0u;
 			size_t sdl_payload = name_len + mac_len;
 			size_t extra_sdl = (sdl_payload <= sizeof(((struct sockaddr_dl *)NULL)->sdl_data))
@@ -143,7 +143,7 @@ static int xsim_iflist(int af, void *old, unsigned long *oldlen, int is_iflist2)
 				dl->sdl_nlen = (unsigned char)name_len;
 				dl->sdl_alen = (unsigned char)mac_len;
 				dl->sdl_slen = 0;
-				xsim_net_memcpy(dl->sdl_data, iface->name, name_len);
+				xsim_net_memcpy(dl->sdl_data, iface->guest_name, name_len);
 				if (mac_len > 0)
 					xsim_net_memcpy(LLADDR(dl), iface->mac, mac_len);
 				old_ptr += ifm_length;
@@ -459,6 +459,8 @@ static int do_iflist(void* old, unsigned long* oldlen, int modern, unsigned int 
 	int status = 0;
 	char* old_ptr = old;
 	unsigned long total_len = 0;
+	char primary[16];
+	xsim_net_primary_name(NULL, 0, primary);
 
 	if ((status = tmp_sock = sys_socket(AF_INET, SOCK_DGRAM, 0)) < 0)
 		goto out;
@@ -487,7 +489,9 @@ static int do_iflist(void* old, unsigned long* oldlen, int modern, unsigned int 
         unsigned int iface_idx = index_request.lifr_ifindex;
         if (!iface_idx || iface_idx > UINT16_MAX) { status = -EOVERFLOW; goto out; }
         if (wanted_index && iface_idx != wanted_index) continue;
-		size_t name_len = strnlen(curr->lifr_name, sizeof(curr->lifr_name));
+		char guest_name[16];
+		xsim_net_guest_name(curr->lifr_name, primary, guest_name);
+		size_t name_len = strnlen(guest_name, sizeof(guest_name));
 		size_t additional_sockaddr_len = name_len + MAC_LENGTH;
 		additional_sockaddr_len = (additional_sockaddr_len <= sizeof(((struct sockaddr_dl*)NULL)->sdl_data)) ? 0 : (additional_sockaddr_len - sizeof(((struct sockaddr_dl*)NULL)->sdl_data));
         size_t header_length = modern ? sizeof(struct if_msghdr2) : sizeof(struct if_msghdr);
@@ -516,7 +520,7 @@ static int do_iflist(void* old, unsigned long* oldlen, int modern, unsigned int 
 			dl->sdl_alen = MAC_LENGTH;
 			dl->sdl_slen = 0; // ???
 
-			memcpy(dl->sdl_data, curr->lifr_name, name_len);
+			memcpy(dl->sdl_data, guest_name, name_len);
 
             // Translate Linux interface flags rather than leaving every interface down.
             memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));

@@ -380,7 +380,7 @@ static inline int xsim_necp_iface_allowed(
 	if (!(iface->bsd_flags & XSIM_BSD_IFF_UP) || !(iface->bsd_flags & XSIM_BSD_IFF_RUNNING))
 		return 0;
 	for (uint8_t i = 0; i < p->num_prohib_ifnames; ++i) {
-		if (xsim_net_streq(iface->name, p->prohib_ifnames[i]))
+		if (xsim_net_streq(iface->guest_name, p->prohib_ifnames[i]))
 			return 0;
 	}
 	uint32_t ftype = xsim_necp_iface_functional_type(iface);
@@ -425,7 +425,7 @@ static inline void xsim_necp_evaluate_client_result(
 	uint32_t scoped_if_index = 0;
 
 	if (p.has_bound_if) {
-		const struct xsim_net_iface *bound = xsim_net_find_iface_by_name(ifaces, n_if, p.bound_ifname);
+		const struct xsim_net_iface *bound = xsim_net_find_iface_by_guest_name(ifaces, n_if, p.bound_ifname);
 		if (bound && xsim_necp_iface_allowed(bound, &p)) {
 			chosen = bound;
 			scoped_if_index = bound->if_index;
@@ -1005,7 +1005,7 @@ static inline long xsim_necp_client_action_with_routes(
 
 		struct xsim_necp_interface_details details;
 		xsim_net_memset(&details, 0, sizeof(details));
-		xsim_net_strlcpy(details.name, iface->name, sizeof(details.name));
+		xsim_net_strlcpy(details.name, iface->guest_name, sizeof(details.name));
 		details.index = iface->if_index;
 		details.generation = 1u;
 		details.functional_type = xsim_necp_iface_functional_type(iface);

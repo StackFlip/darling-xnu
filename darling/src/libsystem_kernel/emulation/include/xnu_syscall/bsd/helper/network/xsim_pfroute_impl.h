@@ -602,7 +602,7 @@ static inline int xsim_pfroute_try_write_with_routes(
 	xsim_net_memset(reply_buf, 0, sizeof(reply_buf));
 	size_t off = sizeof(struct xsim_rt_msghdr);
 
-	size_t name_len = xsim_net_strnlen(matched_iface->name, sizeof(matched_iface->name));
+	size_t name_len = xsim_net_strnlen(matched_iface->guest_name, sizeof(matched_iface->guest_name));
 	size_t sdl_raw = 8u + name_len;
 	if (sdl_raw < 20u)
 		sdl_raw = 20u;
@@ -619,7 +619,7 @@ static inline int xsim_pfroute_try_write_with_routes(
 	sdl.sdl_nlen = (uint8_t)name_len;
 	if (name_len > sizeof(sdl.sdl_data))
 		name_len = sizeof(sdl.sdl_data);
-	xsim_net_memcpy(sdl.sdl_data, matched_iface->name, name_len);
+	xsim_net_memcpy(sdl.sdl_data, matched_iface->guest_name, name_len);
 
 	if (!is_v6) {
 		struct xsim_pfroute_sockaddr_in sa_dst;

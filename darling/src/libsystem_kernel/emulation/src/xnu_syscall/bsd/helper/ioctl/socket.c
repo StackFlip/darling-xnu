@@ -14,6 +14,9 @@
 #include <sys/sockio.h>
 #include <netinet6/in6_var.h>
 #include <darling/emulation/conversion/network/ifreq.h>
+#include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/xsim_net_linux.h>
 
 #define LINUX_ARPHRD_ETHER 1
 #define LINUX_ARPHRD_LOOPBACK 772
@@ -50,6 +53,7 @@ static int ifconf_from_linux(int fd, struct ifconf* ifc)
 	struct linux_ifconf lifc = { .lifc_len = 0, .lifc_buf = NULL };
 	const char* previous = NULL;
 	size_t previous_length = 0;
+	char primary[16];
 
 	if (ifc == NULL)
 		return -EFAULT;
@@ -92,10 +96,14 @@ static int ifconf_from_linux(int fd, struct ifconf* ifc)
 		return status;
 	}
 
+	xsim_net_primary_name(NULL, 0, primary);
 	for (int i = 0; i + (int) sizeof(struct linux_ifreq) <= lifc.lifc_len; i += sizeof(struct linux_ifreq))
 	{
 		struct linux_ifreq* curr = &((struct linux_ifreq*) lifc.lifc_req)[i / sizeof(struct linux_ifreq)];
 		size_t name_len = ifconf_base_name_length(curr->lifr_name);
+		char guest_name[16];
+		xsim_net_guest_name(curr->lifr_name, primary, guest_name);
+		size_t guest_length = ifconf_base_name_length(guest_name);
 		struct ifreq* ifr;
 
 		if (curr->lifr_addr.sa_family != LINUX_AF_INET)
@@ -107,7 +115,7 @@ static int ifconf_from_linux(int fd, struct ifconf* ifc)
 			struct linux_ifreq hw = {0};
 			struct linux_ifreq index = {0};
 			struct sockaddr_dl* dl;
-			size_t dl_len = offsetof(struct sockaddr_dl, sdl_data) + name_len;
+			size_t dl_len = offsetof(struct sockaddr_dl, sdl_data) + guest_length;
 			size_t record;
 			int ethernet;
 
@@ -131,14 +139,14 @@ static int ifconf_from_linux(int fd, struct ifconf* ifc)
 
 			ifr = (struct ifreq*) (ifc->ifc_buf + written);
 			memset(ifr, 0, record);
-			memcpy(ifr->ifr_name, curr->lifr_name, name_len);
+			memcpy(ifr->ifr_name, guest_name, guest_length);
 
 			dl = (struct sockaddr_dl*) &ifr->ifr_addr;
 			dl->sdl_len = dl_len;
 			dl->sdl_family = AF_LINK;
 			dl->sdl_index = index.lifr_ifindex;
-			dl->sdl_nlen = name_len;
-			memcpy(dl->sdl_data, curr->lifr_name, name_len);
+			dl->sdl_nlen = guest_length;
+			memcpy(dl->sdl_data, guest_name, guest_length);
 			if (ethernet)
 			{
 				dl->sdl_type = IFT_ETHER;
@@ -165,7 +173,7 @@ static int ifconf_from_linux(int fd, struct ifconf* ifc)
 			break;
 		ifr = (struct ifreq*) (ifc->ifc_buf + written);
 		memset(ifr, 0, sizeof(struct ifreq));
-		memcpy(ifr->ifr_name, curr->lifr_name, name_len);
+		memcpy(ifr->ifr_name, guest_name, guest_length);
 		ifr->ifr_addr.sa_len = sizeof(struct sockaddr_in);
 		ifr->ifr_addr.sa_family = AF_INET;
 		memcpy(ifr->ifr_addr.sa_data, curr->lifr_addr.sa_data, sizeof(curr->lifr_addr.sa_data));
@@ -177,9 +185,6 @@ static int ifconf_from_linux(int fd, struct ifconf* ifc)
 	return 0;
 }
 
-#include <darling/emulation/conversion/errno.h>
-#include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
-#include <darling/emulation/xnu_syscall/bsd/helper/network/xsim_net_linux.h>
 
 #define XSIM_IFRTYPE_LOOPBACK        1u
 #define XSIM_IFRTYPE_WIRED           2u
@@ -195,7 +200,7 @@ static int xsim_fill_linux_ifreq_name(struct xsim_linux_ifreq *lifr, const struc
 	if (!ifr)
 		return -EFAULT;
 	xsim_net_memset(lifr, 0, sizeof(*lifr));
-	xsim_net_strlcpy(lifr->lifr_name, ifr->ifr_name, sizeof(lifr->lifr_name));
+	xsim_net_host_name(ifr->ifr_name, lifr->lifr_name);
 	return 0;
 }
 
@@ -334,7 +339,7 @@ int handle_socket(int fd, unsigned int cmd, void* arg, int* retval)
             }
             struct ifmediareq* request = arg;
             struct linux_ifreq host_request = {0};
-            __builtin_memcpy(host_request.lifr_name, request->ifm_name, LINUX_IFNAMSIZ);
+            xsim_net_host_name(request->ifm_name, host_request.lifr_name);
             *retval = __real_ioctl(fd, LINUX_SIOCGIFFLAGS, &host_request);
             if (*retval < 0) {
                 // XNU's ifioctl returns ENXIO for an unknown interface; __real_ioctl mapped Linux ENODEV to ENODEV.
@@ -350,7 +355,7 @@ int handle_socket(int fd, unsigned int cmd, void* arg, int* retval)
             }
             // Linux has no media word; report a single autoselect medium,
             // 802.11 for Linux wireless names (wl*), Ethernet otherwise.
-            int wireless = request->ifm_name[0] == 'w' && request->ifm_name[1] == 'l';
+            int wireless = host_request.lifr_name[0] == 'w' && host_request.lifr_name[1] == 'l';
             int media = (wireless ? IFM_IEEE80211 : IFM_ETHER) | IFM_AUTO;
             request->ifm_current = media;
             request->ifm_active = media;

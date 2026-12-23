@@ -113,7 +113,8 @@ struct xsim_linux_ifconf {
 };
 
 struct xsim_net_iface {
-	char name[16];
+	char name[16];       /* what Linux calls it */
+	char guest_name[16]; /* what programs here see; see xsim_net_name_ifaces() */
 	uint32_t if_index;
 	uint16_t linux_flags;
 	uint16_t bsd_flags;
@@ -291,6 +292,8 @@ static inline int xsim_net_bind_fd_to_ifindex(int fd, uint32_t ifindex)
 	return (r < 0) ? errno_linux_to_bsd((int)r) : 0;
 }
 
+static inline void xsim_net_name_ifaces(struct xsim_net_iface *ifaces, int count);
+
 static inline int xsim_net_enumerate_ifaces(struct xsim_net_iface *out, int max_count)
 {
 	if (!out || max_count <= 0)
@@ -375,6 +378,7 @@ static inline int xsim_net_enumerate_ifaces(struct xsim_net_iface *out, int max_
 	}
 
 	close_internal((int)sock);
+	xsim_net_name_ifaces(out, count);
 	return count;
 }
 
@@ -534,6 +538,92 @@ static inline int xsim_net_read_v4_routes(
 	close_internal((int)fd);
 
 	return xsim_net_parse_v4_routes_buf(buf, total, ifaces, iface_count, out, max_routes);
+}
+
+/* The interface of the best IPv4 default route, or NULL. */
+static inline const struct xsim_net_v4_route *xsim_net_default_v4_route(
+	const struct xsim_net_v4_route *routes, int count)
+{
+	const struct xsim_net_v4_route *best = NULL;
+	for (int i = 0; i < count; ++i) {
+		const struct xsim_net_v4_route *r = &routes[i];
+		if (!(r->flags & XSIM_RTF_UP) || r->dest_be32 != 0u || r->mask_be32 != 0u)
+			continue;
+		if (!best || r->metric < best->metric)
+			best = r;
+	}
+	return best;
+}
+
+/*
+ * Programs look for the interfaces of a Mac: "lo0", and "en0" for the address
+ * in the local network. So "lo" is "lo0", and the interface of the default
+ * route is "en0" unless Linux has another one of that name. The others keep
+ * their names. A name with an alias ("eth0:1") becomes that of its interface.
+ */
+static inline void xsim_net_guest_name(const char *host, const char *primary, char out[16])
+{
+	char base[16];
+	size_t n = 0;
+	while (n < sizeof(base) - 1 && host[n] != '\0' && host[n] != ':') {
+		base[n] = host[n];
+		++n;
+	}
+	base[n] = '\0';
+	if (xsim_net_streq(base, "lo"))
+		xsim_net_strlcpy(out, "lo0", 16);
+	else if (primary[0] != '\0' && xsim_net_streq(base, primary))
+		xsim_net_strlcpy(out, "en0", 16);
+	else
+		xsim_net_strlcpy(out, base, 16);
+}
+
+/* The Linux name of the interface that programs see as "en0", or "" if there is none. */
+static inline void xsim_net_primary_name(const struct xsim_net_iface *ifaces, int count, char out[16])
+{
+	struct xsim_net_v4_route routes[XSIM_NET_MAX_ROUTES];
+	uint32_t taken;
+
+	out[0] = '\0';
+	if (xsim_net_ifname_to_index("en0", &taken) == 0)
+		return;
+	int n = xsim_net_read_v4_routes(NULL, ifaces, count, routes, XSIM_NET_MAX_ROUTES);
+	const struct xsim_net_v4_route *route = xsim_net_default_v4_route(routes, n);
+	if (route)
+		xsim_net_strlcpy(out, route->iface, 16);
+}
+
+static inline void xsim_net_name_ifaces(struct xsim_net_iface *ifaces, int count)
+{
+	char primary[16];
+	xsim_net_primary_name(ifaces, count, primary);
+	for (int i = 0; i < count; ++i)
+		xsim_net_guest_name(ifaces[i].name, primary, ifaces[i].guest_name);
+}
+
+/* The Linux name for a name that a program passes in. Linux names work too. */
+static inline void xsim_net_host_name(const char *guest, char out[16])
+{
+	if (xsim_net_streq(guest, "lo0")) {
+		xsim_net_strlcpy(out, "lo", 16);
+		return;
+	}
+	if (xsim_net_streq(guest, "en0")) {
+		xsim_net_primary_name(NULL, 0, out);
+		if (out[0] != '\0')
+			return;
+	}
+	xsim_net_strlcpy(out, guest, 16);
+}
+
+static inline const struct xsim_net_iface *xsim_net_find_iface_by_guest_name(
+	const struct xsim_net_iface *ifaces, int count, const char *name)
+{
+	for (int i = 0; i < count; ++i) {
+		if (xsim_net_streq(ifaces[i].guest_name, name))
+			return &ifaces[i];
+	}
+	return xsim_net_find_iface_by_name(ifaces, count, name);
 }
 
 static inline int xsim_net_mask_prefix_len(uint32_t mask_be32)

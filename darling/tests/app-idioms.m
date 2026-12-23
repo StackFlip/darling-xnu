@@ -1033,6 +1033,23 @@ static int t_cpu_info(void)
 	vm_deallocate(mach_task_self(), (vm_address_t)i, n * sizeof(int));
 	return 0;
 }
+// Apple's H.264 encoder reads the policy of its worker threads, and gives up on policy 0.
+static int t_thread_policy(void)
+{
+	mach_port_t t = mach_thread_self();
+	thread_basic_info_data_t i;
+	mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+	NEED(thread_info(t, THREAD_BASIC_INFO, (thread_info_t)&i, &n) == 0 && i.policy == POLICY_TIMESHARE);
+	policy_timeshare_info_data_t p;
+	n = POLICY_TIMESHARE_INFO_COUNT;
+	NEED(thread_info(t, THREAD_SCHED_TIMESHARE_INFO, (thread_info_t)&p, &n) == 0);
+	NEED(p.base_priority > 0 && p.base_priority <= p.max_priority && !p.depressed);
+	policy_rr_info_data_t r;
+	n = POLICY_RR_INFO_COUNT;
+	NEED(thread_info(t, THREAD_SCHED_RR_INFO, (thread_info_t)&r, &n) == KERN_INVALID_POLICY);
+	return 0;
+}
+
 static int t_cpu_time(void)
 {
 	volatile unsigned x = 0;
@@ -1394,6 +1411,7 @@ static const struct {
     T(t_task_info),
     T(t_cpu_info),
     T(t_cpu_time),
+    T(t_thread_policy),
     T(t_limits),
     T(t_memory_left),
     T(t_random),

@@ -1,6 +1,8 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/network/getsockopt.h>
 
 #include <sys/socket.h>
+#include <sys/ucred.h>
+#include <sys/un.h>
 #include <sys/sys_domain.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/kernel_control.h>
 #include <stddef.h>
@@ -14,8 +16,68 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/sockopt_extra.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
 
 extern void* memcpy(void*, const void*, __SIZE_TYPE__);
+
+#ifndef VARIANT_DYLD
+extern long xsim_sys_geteuid(void);
+extern long xsim_sys_getegid(void);
+#else
+#define xsim_sys_geteuid() 0
+#define xsim_sys_getegid() 0
+#endif
+
+static int host_getsockopt(int fd, int optname, void* optval, int size)
+{
+#ifdef __NR_socketcall
+	return LINUX_SOCKETCALL(LINUX_SYS_GETSOCKOPT, fd, LINUX_SOL_SOCKET, optname, optval, &size, 0);
+#else
+	return LINUX_SYSCALL(__NR_getsockopt, fd, LINUX_SOL_SOCKET, optname, optval, &size);
+#endif
+}
+
+// Who is at the other end of a UNIX socket. SOL_LOCAL is also the number of IPPROTO_IP, whose options have the same
+// numbers: -ENOTSUP leaves those to the caller, and the credentials of another process, whose Darwin user the kernel
+// here does not know.
+static int local_peer(int fd, int optname, void* optval, int* optlen)
+{
+	struct { int pid; unsigned int uid, gid; } peer = {0};
+	union { int pid; struct xucred cred; } answer = {0};
+	int domain = 0, size, ret;
+
+	if (host_getsockopt(fd, LINUX_SO_DOMAIN, &domain, sizeof(domain)) < 0 || domain != 1 /* AF_UNIX */)
+		return -ENOTSUP;
+	if (!optval || !optlen)
+		return -EFAULT;
+	if (*optlen < 0)
+		return -EINVAL;
+	ret = host_getsockopt(fd, LINUX_SO_PEERCRED, &peer, sizeof(peer));
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+	if (peer.pid <= 0)
+		return optname == LOCAL_PEERCRED ? -ENOTSUP : -ENOTCONN;
+
+	if (optname == LOCAL_PEERCRED)
+	{
+		if (peer.pid != sys_getpid())
+			return -ENOTSUP;
+		answer.cred.cr_version = XUCRED_VERSION;
+		answer.cred.cr_uid = xsim_sys_geteuid();
+		answer.cred.cr_ngroups = 1;
+		answer.cred.cr_groups[0] = xsim_sys_getegid();
+		size = sizeof(answer.cred);
+	}
+	else
+	{
+		answer.pid = peer.pid;
+		size = sizeof(answer.pid);
+	}
+	if (*optlen > size)
+		*optlen = size;
+	memcpy(optval, &answer, *optlen);
+	return 0;
+}
 
 long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 {
@@ -67,6 +129,12 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 	if ((level == BSD_SOL_SOCKET && optname == BSD_SO_RECV_ANYIF) ||
 		(level == 0 && (optname == BSD_IP_RECVIF || optname == BSD_IP_RECVDSTADDR_OPT)))
 		return sockopt_extra_get_flag(fd, level, optname, optval, optlen);
+	if (level == SOL_LOCAL && (optname == LOCAL_PEERPID || optname == LOCAL_PEEREPID || optname == LOCAL_PEERCRED))
+	{
+		ret = local_peer(fd, optname, optval, optlen);
+		if (ret != -ENOTSUP)
+			return ret;
+	}
 	long meta_ret = 0;
 
 	if (xsim_sockopt_get_meta(fd, level, optname, optval, optlen, &meta_ret))

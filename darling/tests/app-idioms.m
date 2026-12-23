@@ -1176,6 +1176,40 @@ static int t_dispatch_many(void)
 	NEED(sum == 499500);
 	return 0;
 }
+/* Audio queues share their buffers like this. */
+extern kern_return_t mach_memory_entry_ownership(mach_port_t, task_t, int, int);
+extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t *, mach_vm_size_t, mach_vm_offset_t, int,
+				 mem_entry_name_port_t, memory_object_offset_t, boolean_t, vm_prot_t, vm_prot_t,
+				 vm_inherit_t);
+static int t_tagged_memory(void)
+{
+	memory_object_size_t size = 65536;
+	mach_port_t entry = 0;
+	NEED(mach_make_memory_entry_64(mach_task_self(), &size, 0,
+				       MAP_MEM_NAMED_CREATE | MAP_MEM_LEDGER_TAGGED | VM_PROT_DEFAULT, &entry,
+				       0) == KERN_SUCCESS &&
+	     size == 65536);
+	mach_vm_address_t a = 0, b = 0;
+	NEED(mach_vm_map(mach_task_self(), &a, size, 0, VM_FLAGS_ANYWHERE, entry, 0, 0, 3, 3, VM_INHERIT_NONE) ==
+	     KERN_SUCCESS);
+	NEED(mach_vm_map(mach_task_self(), &b, size, 0, VM_FLAGS_ANYWHERE, entry, 0, 0, 3, 3, VM_INHERIT_NONE) ==
+	     KERN_SUCCESS);
+	*(int *)a = 42;
+	NEED(*(int *)b == 42);
+	NEED(mach_memory_entry_ownership(entry, mach_task_self(), VM_LEDGER_TAG_MEDIA, 0) == KERN_SUCCESS);
+	NEED(mach_memory_entry_ownership(entry, mach_task_self(), 99, 0) == KERN_INVALID_ARGUMENT);
+	NEED(mach_memory_entry_ownership(mach_task_self(), mach_task_self(), VM_LEDGER_TAG_MEDIA, 0) ==
+	     KERN_INVALID_ARGUMENT);
+	NEED(mach_memory_entry_ownership(entry, mach_task_self(), VM_LEDGER_TAG_NETWORK, 0) == KERN_NO_ACCESS);
+	return mach_port_deallocate(mach_task_self(), entry);
+}
+extern int memorystatus_control(uint32_t, int32_t, uint32_t, void *, size_t);
+static int t_memorystatus(void)
+{
+	char b[256];
+	NEED(memorystatus_control(1, 0, 0, b, sizeof b) == -1 && errno == EPERM);
+	return 0;
+}
 static int t_dispatch_memory(void)
 {
 	dispatch_source_t d = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
@@ -1369,7 +1403,9 @@ static const struct {
     T(t_dispatch_file),
     T(t_dispatch_io),
     T(t_dispatch_many),
+    T(t_memorystatus),
     T(t_dispatch_memory),
+    T(t_tagged_memory),
     T(t_coordinator),
     T(t_file_manager),
     T(t_defaults),

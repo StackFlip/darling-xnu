@@ -785,6 +785,24 @@ static int ordinary_change(struct loop *loop,struct xsim_kevent_qos *event)
     }
     stats_registration(loop,event);wake_loop(loop);return 0;
 }
+static int received_message(const struct xsim_kevent_qos *event)
+{return event->filter==-8 && event->fflags!=0x10004004U;}
+/* The event of the same source, other than a received message, or 0. */
+static struct xsim_kevent_qos *reported(struct xsim_kevent_qos *events,int count,const struct xsim_kevent_qos *event)
+{
+    for(int i=0;i<count;i++)
+        if(events[i].ident==event->ident && events[i].filter==event->filter && events[i].udata==event->udata &&
+           !received_message(&events[i]))return &events[i];
+    return 0;
+}
+/* A source that fires again before its event is returned has one event with
+ * the sum of its timer expirations or signals, or its latest state. */
+static void fold_event(struct xsim_kevent_qos *event,const struct xsim_kevent_qos *again)
+{
+    if(event->filter==-8)return;
+    event->flags|=again->flags;event->fflags|=again->fflags;
+    event->data=(event->filter==-6 || event->filter==-7)?event->data+again->data:again->data;
+}
 static int collect(struct loop *loop,struct xsim_kevent_qos *output,int capacity,
                    uint64_t address,uint64_t *residual)
 {
@@ -827,20 +845,21 @@ static int collect(struct loop *loop,struct xsim_kevent_qos *output,int capacity
         }
         loop->deliveries++;
         if(event.fflags==0x10004004U)loop->too_large[stats_class(note->event.flags)]++;
-        output[count++]=delivered;
+        /* Level-triggered descriptors and overlarge messages remain ready
+         * until the recipient consumes them, so each is reported once. The
+         * engine reports ready sources in turn: one that comes again means
+         * that all have been seen. Do not stop at the first: the manager
+         * waits for edges, and those of the others have been consumed. */
+        struct xsim_kevent_qos *same=received_message(&delivered)?0:reported(output,count,&delivered);
+        if(same)fold_event(same,&delivered);
+        else output[count++]=delivered;
         if(event.flags&0x100)note->disabled=1;
         if(event.filter==-8 && (event.flags&0x190)==0x190)note->deferred=1;
         if((event.flags&0x10) && (event.flags&0x180)!=0x180) {
             if(!note->detached && fd_filter(event.filter))release_fd_note(loop);
             *note=(struct note){0};
         }
-        /* Level-triggered descriptors remain ready until the recipient
-         * consumes them. Deliver one such event per callback/poll rather
-         * than repeatedly report the same unread readiness in this drain. */
-        if(event.filter!=-8)break;
-        /* An overlarge message remains ready. Return its genuine notification
-         * once rather than duplicating it repeatedly in a single drain. */
-        if(event.filter==-8 && event.fflags==0x10004004U)break;
+        if(same)break;
     }
     return count;
 }

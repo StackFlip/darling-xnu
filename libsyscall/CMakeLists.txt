@@ -297,6 +297,8 @@ set(syscall_sources
 	wrappers/sfi.c
 	# wrappers/sigsuspend-base.c
 	wrappers/skywalk/channel_attributes.c
+	wrappers/skywalk/channel_ring.c
+	wrappers/skywalk/os_channel.c
 	wrappers/stackshot.c
 	wrappers/statfs_ext.c
 	wrappers/system-version-compat.c
@@ -307,6 +309,7 @@ set(syscall_sources
 	wrappers/unlink.c
 	wrappers/utimensat.c
 	wrappers/varargs_wrappers.S
+	wrappers/voucher_mach_msg.c
 	wrappers/work_interval.c
 
 	# wrappers/cancelable/fcntl-base.c
@@ -359,7 +362,6 @@ set(syscall_sources
 	mach/mach_error_string.c
 	mach/mach_eventlink.c
 	${CURRENT_SOURCE_DIR_NO_SYMLINKS}/../darling/src/libsystem_kernel/emulation/xsim/eventlink.c
-	${CURRENT_SOURCE_DIR_NO_SYMLINKS}/../darling/src/libsystem_kernel/emulation/xsim/work_interval.c
 	mach/mach_init.c
 	mach/mach_legacy.c
 	mach/mach_msg.c

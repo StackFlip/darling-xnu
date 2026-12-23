@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <sys/errno.h>
+#include <sys/sys_domain.h>
 
 #include <darling/emulation/xnu_syscall/bsd/impl/network/getsockopt.h>
 #include <darling/emulation/common/base.h>
@@ -11,6 +12,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/xsim_net_linux.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/network/kernel_control.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/sockopt_extra.h>
 
@@ -380,6 +382,12 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 	int ret, linux_level, linux_optname;
 	char buf[100];
 
+	if (level == SYSPROTO_CONTROL) {
+		ret = kernel_control_setsockopt(fd, optname, optval, optlen);
+		if (ret != -ENOTTY)
+			return ret;
+	}
+
 	if (level == BSD_SOL_SOCKET && optname == BSD_SO_NOSIGPIPE)
 	{
 		ret = check_socket(fd);
@@ -391,6 +399,10 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 			return -EFAULT;
 		return nosigpipe_set(fd, *(const int*) optval != 0);
 	}
+
+	if ((level == XNU_IPPROTO_IP && optname == BSD_IP_DONTFRAG) ||
+		(level == XNU_IPPROTO_IPV6 && optname == BSD_IPV6_DONTFRAG))
+		return sockopt_extra_set_dontfrag(fd, level, optval, optlen);
 
 	// XNU keeps these options itself; Linux has no equivalent with the same numbering or scale.
 	if (level == BSD_SOL_SOCKET && (optname == BSD_SO_TRAFFIC_CLASS ||
@@ -502,15 +514,6 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
 			optval = ltv;
 			optlen = (int)sizeof(*ltv);
 		}
-	}
-	else if (level == XNU_IPPROTO_IP && optname == BSD_IP_DONTFRAG)
-	{
-		int err = xsim_read_opt_int(optval, optlen, &tmp_int);
-		if (err < 0)
-			return err;
-		tmp_int = tmp_int ? 2 : 0; /* IP_PMTUDISC_DO : IP_PMTUDISC_DONT */
-		optval = &tmp_int;
-		optlen = (int)sizeof(tmp_int);
 	}
 	else if (level == XNU_IPPROTO_TCP && optname == BSD_TCP_CONNECTIONTIMEOUT)
 	{

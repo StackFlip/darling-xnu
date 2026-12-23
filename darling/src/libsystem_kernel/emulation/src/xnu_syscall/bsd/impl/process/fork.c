@@ -2,6 +2,7 @@
 #define xsim_original_sys_fork sys_fork
 #endif
 #include <darling/emulation/xnu_syscall/bsd/impl/process/fork.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/psynch/ulock_wait.h>
 
 #include <_libkernel_init.h>
 
@@ -10,6 +11,7 @@
 #include <darling/emulation/conversion/signal/duct_signals.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/fchdir.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/pthread_fchdir.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/duct_errno.h>
@@ -32,8 +34,12 @@
 #include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
 
 #include <xsim_rpc_features.h>
+#include <darling/emulation/linux_premigration/resources/dserver-rpc-ring.h>
 
 extern _libkernel_functions_t _libkernel_functions;
+
+extern void ksyn_block_signals(unsigned long long* old);
+extern void ksyn_restore_signals(const unsigned long long* old);
 
 #if defined(__x86_64__) || defined(__i386__)
 // The ___fork stub reserves stack space of its own before it enters
@@ -46,11 +52,23 @@ long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 	int ret;
 	int wdfd = get_perthread_wd();
 	unsigned long long psynch_sigmask;
+#ifdef VARIANT_DYLD
+	unsigned long long kqueue_sigmask;
+#endif
 	// The child may check in after this process has died, when the kernel already reports the container's
 	// reaper as its parent, so it names the process that forked it itself.
 	int forker_pid = (int)LINUX_SYSCALL0(__NR_getpid);
+	int forker_tid = (int)LINUX_SYSCALL0(__NR_gettid);
 
 	mach_sq_scan_end();
+	// A signal handler that closes a descriptor needs the locks kqueue_prefork() holds.
+	// Before psynch: libkqueue takes pthread mutexes, which psynch serves.
+	// In the dylib xsim_sys_fork() has done both before it took its memory lock: libkqueue maps
+	// memory while it holds these locks. It also restores the signals.
+#ifdef VARIANT_DYLD
+	ksyn_block_signals(&kqueue_sigmask);
+	kqueue_prefork();
+#endif
 	psynch_inproc_prefork(&psynch_sigmask);
 
 	// Fork through the host libc rather than with a raw syscall. Its fork()
@@ -61,20 +79,32 @@ long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 	// in the loader both use the host allocator.
 	ret = native_fork();
 	if (ret != 0)
+	{
 		psynch_inproc_postfork_parent(&psynch_sigmask);
+		kqueue_postfork(false);
+#ifdef VARIANT_DYLD
+		ksyn_restore_signals(&kqueue_sigmask);
+#endif
+	}
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
 	else if (ret == 0)
 	{
 		// in the child
+		dserver_ring_postfork_child();
 		__darling_postfork_pid_tid();
 		sigexc_atomic_rpc_postfork_child();
+		ulock_waiter_postfork_child();
 		// Drop the parent's identity and DONTFORK mappings before
 		// psynch restores the mask and a handler can query its path.
 		mach_sq_postfork_child();
 		darling_path_postfork_child();
 		psynch_inproc_postfork_child(&psynch_sigmask);
+		kqueue_postfork(true);
+#ifdef VARIANT_DYLD
+		ksyn_restore_signals(&kqueue_sigmask);
+#endif
 
 		/* release the maximum-protection table lock if another, now-gone
 		 * thread held it when we forked (see mman.c). */
@@ -92,7 +122,7 @@ long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 		xsim_fdguard_postfork_child();
 		nofile_limit_postfork_child();
 		bpf_device_postfork_child();
-		workq_postfork_child();
+		workq_postfork_child(forker_tid);
 #if defined(TEST) || !defined(VARIANT_DYLD)
 		extern void vchroot_icase_postfork_child(void);
 		vchroot_icase_postfork_child();
@@ -128,6 +158,7 @@ long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 			__simple_printf("Failed to checkin with darlingserver after fork\n");
 			__simple_abort();
 		}
+		dserver_ring_postfork_checkin();
 		if (bsdthread_registered())
 			set_thread_handles(_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF));
 
@@ -136,8 +167,9 @@ long __attribute__((visibility("default"))) xsim_original_sys_fork(void)
 		if (_darling_libkernel_functions == NULL)
 			kqueue_atfork();
 
-		if (wdfd >= 0)
-			sys_fchdir(wdfd);
+		// A retained override would mask later chdir calls in the child.
+		if (wdfd >= 0 && sys_fchdir(wdfd) == 0)
+			sys_pthread_fchdir(-1);
 
 		__dserver_close_process_lifetime_pipe(newReadFd);
 	}

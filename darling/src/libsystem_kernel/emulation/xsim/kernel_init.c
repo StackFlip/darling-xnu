@@ -32,7 +32,9 @@ _Static_assert(offsetof(struct xsim_libc_functions, atfork_prepare_v2) == 0x28,
  * excluding client pthread_atfork handlers, as posix_spawn requires. */
 enum { LIBSYSTEM_ATFORK_HANDLERS_ONLY_FLAG=1 };
 #ifdef XSIM_KERNEL_INIT_KQUEUE
-extern void xsim_kqueue_spawn_prepare(void),xsim_kqueue_spawn_parent(void),xsim_kqueue_spawn_child(void);
+/* kqueue_prefork() and kqueue_postfork() hold the queues themselves across
+ * every fork (xsim_sys_fork()); only the child has something to add. */
+extern void xsim_kqueue_spawn_child(void);
 #ifdef __APPLE__
 #define XSIM_OPTIONAL_HOOK __attribute__((weak_import))
 #else
@@ -67,7 +69,6 @@ static void spawn_prepare(void)
 #ifdef XSIM_KERNEL_INIT_KQUEUE
     if(xsim_workqueue_fork_prepare)xsim_workqueue_fork_prepare();
     if(xsim_workloop_fork_prepare)xsim_workloop_fork_prepare();
-    xsim_kqueue_spawn_prepare();
 #endif
     atomic_load_explicit(&libc_functions,memory_order_acquire)->atfork_prepare_v2(LIBSYSTEM_ATFORK_HANDLERS_ONLY_FLAG);
 }
@@ -75,7 +76,6 @@ static void spawn_parent(void)
 {
     atomic_load_explicit(&libc_functions,memory_order_acquire)->atfork_parent_v2(LIBSYSTEM_ATFORK_HANDLERS_ONLY_FLAG);
 #ifdef XSIM_KERNEL_INIT_KQUEUE
-    xsim_kqueue_spawn_parent();
     if(xsim_workloop_fork_parent)xsim_workloop_fork_parent();
     if(xsim_workqueue_fork_parent)xsim_workqueue_fork_parent();
 #endif

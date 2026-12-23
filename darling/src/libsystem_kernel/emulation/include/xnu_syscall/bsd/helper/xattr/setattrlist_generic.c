@@ -8,6 +8,7 @@
 #include <darling/emulation/conversion/common_at.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/misc/bsdflags.h>
 
 extern char *strcpy(char *dest, const char *src);
 extern int do_linux_fchmodat(int fd, const char* path, int mode, int flag);
@@ -24,20 +25,24 @@ extern int do_linux_fchmodat(int fd, const char* path, int mode, int flag);
 #define ATTR_CMN_ACCESSMASK 0x20000
 #define ATTR_CMN_FLAGS 0x40000
 #define ATTR_CMN_EXTENDED_SECURITY 0x400000
+#define ATTR_CMN_UUID 0x800000
+#define ATTR_CMN_GRPUUID 0x1000000
+#define ATTR_CMN_DATA_PROTECT_FLAGS 0x40000000
 
 #define KAUTH_FILESEC_MAGIC 0x012cc16dU
 #define KAUTH_FILESEC_NOACL 0xffffffffU
-#define KAUTH_ACL_MAX_ENTRIES 128U
 #define KAUTH_FILESEC_HEADER_SIZE 44U
 #define KAUTH_ACE_SIZE 24U
 
-// Advisory user BSD flags representable in extended attributes without Linux root enforcement.
-#define XSIM_BSD_FLAGS_ADVISORY (0x00000001U | 0x00000008U | 0x00008000U)
-
+// What is applied: the modification and access times, the Finder info, the owner and group, the access mask, the BSD
+// flags (kept as chflags(2) keeps them, see bsdflags.h) and the owner and group GUIDs of a filesec without an ACL.
+// What is accepted because there is nothing to set: the null owner and group GUIDs, and the data protection class
+// (Linux files have none, and nothing is protected by one here).
 #define COMMON_SUPPORTED \
 	(ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME | ATTR_CMN_FNDRINFO | \
 	 ATTR_CMN_OWNERID | ATTR_CMN_GRPID | ATTR_CMN_ACCESSMASK | \
-	 ATTR_CMN_FLAGS | ATTR_CMN_EXTENDED_SECURITY)
+	 ATTR_CMN_FLAGS | ATTR_CMN_EXTENDED_SECURITY | ATTR_CMN_UUID | \
+	 ATTR_CMN_GRPUUID | ATTR_CMN_DATA_PROTECT_FLAGS)
 // Birth time is accepted and ignored, as XNU does when the filesystem cannot
 // store it (bsd/vfs/kpi_vfs.c vnode_setattr, vnode_setattr_fallback).
 #define COMMON_ACCEPTED (COMMON_SUPPORTED|ATTR_CMN_CRTIME)
@@ -106,7 +111,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 	rv = vchroot_expand(&vc);
 	
 	if (rv < 0)
-		return rv;
+		return errno_linux_to_bsd(rv);
 #endif
 
 	if (alist->bitmapcount < ATTR_BIT_MAP_COUNT)
@@ -125,8 +130,8 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 	if ((alist->forkattr & FORK_SUPPORTED) != alist->forkattr)
 		return -EINVAL;
 
-	// Settable common attributes this backend cannot store (extended
-	// security, owner, flags, ...) are unsupported, not invalid.
+	// Settable common attributes this backend cannot store are
+	// unsupported, not invalid.
 	if ((alist->commonattr & COMMON_ACCEPTED) != alist->commonattr)
 		return -ENOTSUP;
 
@@ -155,7 +160,15 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 			needed += sizeof(uint32_t);
 		if (alist->commonattr & ATTR_CMN_EXTENDED_SECURITY)
 			needed += sizeof(struct xnu_attrreference_set);
+		if (alist->commonattr & ATTR_CMN_UUID)
+			needed += 16;
+		if (alist->commonattr & ATTR_CMN_GRPUUID)
+			needed += 16;
+		if (alist->commonattr & ATTR_CMN_DATA_PROTECT_FLAGS)
+			needed += sizeof(uint32_t);
 
+		if (needed != 0 && !attributeBuffer)
+			return -EFAULT;
 		if (bufferSize < needed)
 			return -EINVAL;
 
@@ -175,12 +188,8 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 			scan += sizeof(int32_t);
 		if (alist->commonattr & ATTR_CMN_ACCESSMASK)
 			scan += sizeof(int32_t);
-		if (alist->commonattr & ATTR_CMN_FLAGS) {
-			uint32_t req_flags = xsim_read_u32(scan);
-			if (req_flags != 0 && (req_flags & ~XSIM_BSD_FLAGS_ADVISORY) != 0)
-				return -ENOTSUP;
+		if (alist->commonattr & ATTR_CMN_FLAGS)
 			scan += sizeof(uint32_t);
-		}
 		if (alist->commonattr & ATTR_CMN_EXTENDED_SECURITY) {
 			int32_t dataoff = xsim_read_i32(scan);
 			uint32_t length = xsim_read_u32(scan + 4);
@@ -196,16 +205,23 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 			uint32_t entrycount = xsim_read_u32(sec_blob + 36);
 			if (magic != KAUTH_FILESEC_MAGIC)
 				return -EINVAL;
-			if (entrycount == KAUTH_FILESEC_NOACL) {
-				if (length != KAUTH_FILESEC_HEADER_SIZE)
+			// No ACL and an ACL without entries ask for the same; entries cannot be kept.
+			if (entrycount != KAUTH_FILESEC_NOACL && entrycount != 0) {
+				if (entrycount > (length - KAUTH_FILESEC_HEADER_SIZE) / KAUTH_ACE_SIZE)
 					return -EINVAL;
-			} else if (entrycount <= KAUTH_ACL_MAX_ENTRIES &&
-					length == KAUTH_FILESEC_HEADER_SIZE + entrycount * KAUTH_ACE_SIZE) {
 				return -ENOTSUP;
-			} else {
-				return -EINVAL;
 			}
 			scan += sizeof(struct xnu_attrreference_set);
+		}
+		// The GUIDs of a file here are always null. A process that is not
+		// root cannot set another one on Darwin either (EPERM).
+		for (uint32_t guid = ATTR_CMN_UUID; guid <= ATTR_CMN_GRPUUID; guid <<= 1) {
+			if (!(alist->commonattr & guid))
+				continue;
+			for (int i = 0; i < 16; ++i)
+				if (scan[i] != 0)
+					return -EPERM;
+			scan += 16;
 		}
 	}
 
@@ -323,29 +339,22 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 	if (alist->commonattr & ATTR_CMN_FLAGS)
 	{
 		uint32_t flags = xsim_read_u32(next);
-		if (flags == 0) {
 #if HAS_PATH
-			rv = LINUX_SYSCALL((options & FSOPT_NOFOLLOW) ? __NR_lremovexattr : __NR_removexattr,
-					vc.path, "user.com.apple.bsd.flags");
-#else
-			rv = LINUX_SYSCALL(__NR_fremovexattr, fd, "user.com.apple.bsd.flags");
-#endif
-			if (rv == -LINUX_ENODATA)
+		if (options & FSOPT_NOFOLLOW) {
+			// A symlink cannot carry the attribute: its flags are always 0,
+			// and the target's must stay as they are.
+			if (darling_bsdflags_get(vc.path, 1) == flags)
 				rv = 0;
-		} else {
-			unsigned char flags_buf[4] = {
-				(unsigned char) (flags & 0xffU),
-				(unsigned char) ((flags >> 8) & 0xffU),
-				(unsigned char) ((flags >> 16) & 0xffU),
-				(unsigned char) ((flags >> 24) & 0xffU),
-			};
-#if HAS_PATH
-			rv = LINUX_SYSCALL((options & FSOPT_NOFOLLOW) ? __NR_lsetxattr : __NR_setxattr,
-					vc.path, "user.com.apple.bsd.flags", flags_buf, 4, 0);
+			else if (flags == 0)
+				rv = LINUX_SYSCALL(__NR_lremovexattr, vc.path, DARLING_BSDFLAGS_XATTR);
+			else
+				rv = LINUX_SYSCALL(__NR_lsetxattr, vc.path, DARLING_BSDFLAGS_XATTR, &flags, sizeof(flags), 0);
+		} else
+			rv = darling_bsdflags_set(vc.path, flags);
 #else
-			rv = LINUX_SYSCALL(__NR_fsetxattr, fd, "user.com.apple.bsd.flags", flags_buf, 4, 0);
+		char fdpath[32];
+		rv = darling_bsdflags_set(darling_bsdflags_fd_path(fd, fdpath), flags);
 #endif
-		}
 		if (rv < 0)
 			return errno_linux_to_bsd(rv);
 		next += sizeof(uint32_t);

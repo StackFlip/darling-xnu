@@ -13,7 +13,6 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
-#include <darling/emulation/xnu_syscall/bsd/impl/unistd/dup.h>
 #include <darling/emulation/common/bsdthread/per_thread_wd.h>
 
 /* XSIM_PTHREAD_FCHDIR_BEGIN */
@@ -36,11 +35,11 @@ long sys_pthread_fchdir(int newfd)
 		dupfd = (int)r;
 	}
 
+	// the new directory is in place before the old one goes away
 	int oldfd = get_perthread_wd();
-	if (oldfd != LINUX_AT_FDCWD)
-		close_internal(oldfd);
-
 	set_perthread_wd(dupfd);
+	if (oldfd != LINUX_AT_FDCWD && oldfd != dupfd)
+		close_internal(oldfd);
 	return 0;
 }
 /* XSIM_PTHREAD_FCHDIR_END */

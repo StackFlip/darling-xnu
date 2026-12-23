@@ -34,6 +34,12 @@ struct timespec { long sec,nsec; };
 struct event64 { uint64_t ident;int16_t filter;uint16_t flags;uint32_t fflags;int64_t data;uint64_t udata,ext[2]; };
 extern int kqueue_impl(void);
 extern int kevent64_impl(int,const struct event64 *,int,struct event64 *,int,unsigned int,const struct timespec *);
+/* The event detail carries the note's QoS and, for a received Mach message, its
+ * QoS and auxiliary length, which event64 cannot represent. Messages are
+ * received into the data area, whose remaining size is updated. */
+extern int kevent64_qos_data_impl(int,const struct event64 *,int,struct event64 *,int,unsigned int,
+                                  const struct timespec *,const struct xsim_kevent_qos *,
+                                  struct xsim_kevent_qos *,void *,size_t *);
 extern int kqueue_close(int);
 extern void kqueue_closed_fd(int);
 extern int xsim_kqueue_owns_fd(int);
@@ -64,7 +70,7 @@ static int event_wait_log_enabled(void)
     return trace_enabled();
 }
 #endif
-enum { MAX_WORKERS=512,MAX_CONSTRAINED=64,BUCKETS=32,EVENTS=32,WORKQ=0x20,IMMEDIATE=1,ERROR_EVENTS=2 };
+enum { MAX_WORKERS=512,MAX_CONSTRAINED=64,BUCKETS=32,EVENTS=32,WORKQ=0x20,IMMEDIATE=1,ERROR_EVENTS=2,UDATA_SPECIFIC=0x100,EVENT_DATA=32768 };
 struct xsim_local_sem {
     _Atomic uint32_t count;
     _Atomic uint32_t waiters;
@@ -180,7 +186,7 @@ static int schedule_pending(void);
 static int base_nice;
 /* The event64 engine owns readiness. This list retains the QoS field that
  * event64 cannot represent, only after a successful backend change. */
-struct event_request { struct event_request *next;uint64_t ident;int16_t filter;int qos; uint16_t last_flags; uint64_t changed_ns; };
+struct event_request { struct event_request *next;uint64_t ident,udata;int16_t filter;uint16_t specific;int qos; uint16_t last_flags; uint64_t changed_ns; };
 static struct event_request *event_requests;
 /* Experimental: round-10 original launchd bootstrap did not reach the UI.
  * Leave this build switch disabled pending spawn-path and fairness qualification.
@@ -260,15 +266,19 @@ static void event_leave(void) { if(semaphore_signal(event_lock))__builtin_trap()
 static int event_init(void) { return semaphore_create(mach_task_self_,&event_lock,0,1)?12:0; }
 static void event_destroy(void) { if(event_lock)semaphore_destroy(mach_task_self_,event_lock);event_lock=0; }
 #endif
-static struct event_request **event_find(uint64_t ident,int16_t filter)
+/* As in the engine, EV_UDATA_SPECIFIC registrations of one ident are distinct
+ * from each other and from a plain one. */
+static struct event_request **event_find(uint64_t ident,int16_t filter,uint16_t flags,uint64_t udata)
 {
     struct event_request **entry=&event_requests;
-    while(*entry && ((*entry)->ident!=ident || (*entry)->filter!=filter))entry=&(*entry)->next;
+    uint16_t specific=flags&UDATA_SPECIFIC;
+    while(*entry && ((*entry)->ident!=ident || (*entry)->filter!=filter ||
+          (*entry)->specific!=specific || (specific && (*entry)->udata!=udata)))entry=&(*entry)->next;
     return entry;
 }
 static void lock(void) { xsim_local_lock(&state_lock); }
 static void unlock(void) { xsim_local_unlock(&state_lock); }
-/* The libkernel close callback removes READ/WRITE backend registrations.
+/* The libkernel close callback removes the descriptor's backend registrations.
  * Serialize that implicit deletion with delivery and the QoS sidecar too. */
 void xsim_workqueue_closed_fd(int fd)
 {
@@ -284,10 +294,11 @@ void xsim_workqueue_closed_fd(int fd)
     kqueue_closed_fd(fd);
 #endif
     if(published && event_lock) {
-        static const int16_t fd_filters[3] = {-1, -2, -13};
-        for(int fi=0;fi<3;fi++) {
-            struct event_request **entry=event_find((uint64_t)fd,fd_filters[fi]);
-            if(*entry) {struct event_request *old=*entry;*entry=old->next;free(old);}
+        for(struct event_request **entry=&event_requests;*entry;) {
+            struct event_request *old=*entry;
+            if(old->ident==(uint64_t)fd && (old->filter==-1 || old->filter==-2 || old->filter==-4 || old->filter==-13)) {
+                *entry=old->next;free(old);
+            }else entry=&old->next;
         }
         event_leave();event_wake();
     }
@@ -443,10 +454,11 @@ static void *worker(void *context)
         if(error)_simple_dprintf(2,"xsim: worker callback admission failed (%d)\n",error);
     }
 }
-static void from64(struct xsim_kevent_qos *out,const struct event64 *in)
+static void from64(struct xsim_kevent_qos *out,const struct event64 *in,const struct xsim_kevent_qos *detail)
 {
     *out=(struct xsim_kevent_qos){.ident=in->ident,.filter=in->filter,.flags=in->flags,
-       .udata=in->udata,.fflags=in->fflags,.data=in->data,.ext={in->ext[0],in->ext[1],0,0}};
+       .udata=in->udata,.fflags=in->fflags,.data=in->data,.qos=detail->qos,
+       .ext={in->ext[0],in->ext[1],detail->ext[2],detail->ext[3]}};
 }
 static void to64(struct event64 *out,const struct xsim_kevent_qos *in)
 {
@@ -463,20 +475,24 @@ static void *event_manager(void *unused)
 #ifdef XSIM_WORKQUEUE_EVENT_WAIT
     int drain=0;struct event64 previous={0};int have_previous=0;
 #endif
+    /* Holds the messages of one delivery. The callback has taken them when it
+     * returns, and there is one manager. */
+    static _Alignas(uint64_t) unsigned char data[EVENT_DATA];
     for (;;) {
 #ifdef XSIM_WORKQUEUE_EVENT_WAIT
         int wait=drain?0:xsim_event_wait(&event_wait,1000);
         if(wait && wait!=49)__builtin_trap();
 #endif
         admit_deferred();
-        struct event64 events[EVENTS];struct xsim_kevent_qos delivered[EVENTS];
+        struct event64 events[EVENTS];struct xsim_kevent_qos delivered[EVENTS],details[EVENTS]={0};
+        size_t available=sizeof(data);
 #ifdef XSIM_WORKQUEUE_EVENT_WAIT
         struct timespec interval={0,0};
 #else
         struct timespec interval={0,1000000};
 #endif
         event_enter();
-        int count=kevent64(default_queue,0,0,events,EVENTS,0,&interval);
+        int count=kevent64_qos_data_impl(default_queue,0,0,events,EVENTS,0,&interval,0,details,data,&available);
         unsigned long service_priority=0;
         for(struct event_request *request=event_requests;request;request=request->next)
             if(request->qos==0x02000000)service_priority=0x02000000;
@@ -485,7 +501,7 @@ static void *event_manager(void *unused)
             if(wait==49) {
                 ++unannounced_work;
                 if(event_wait_log_enabled()) {
-                    struct event_request *r=*event_find(events[index].ident,events[index].filter);
+                    struct event_request *r=*event_find(events[index].ident,events[index].filter,events[index].flags,events[index].udata);
                     _simple_dprintf(2,"xsim_workqueue_unannounced_work count=%lu filter=%d ident=%llu flags=0x%x last_flags=0x%x age_ns=%llu\n",
                         unannounced_work,events[index].filter,(unsigned long long)events[index].ident,
                         events[index].flags,r?r->last_flags:0,
@@ -493,8 +509,8 @@ static void *event_manager(void *unused)
                 }
             }
 #endif
-            from64(&delivered[index],&events[index]);
-            struct event_request **entry=event_find(events[index].ident,events[index].filter);
+            from64(&delivered[index],&events[index],&details[index]);
+            struct event_request **entry=event_find(events[index].ident,events[index].filter,events[index].flags,events[index].udata);
             if(*entry) {
                 delivered[index].qos=(*entry)->qos;
                 if(events[index].flags&0x10) {struct event_request *old=*entry;*entry=old->next;free(old);}
@@ -744,7 +760,6 @@ long xsim_sys_kevent_qos(int descriptor,const struct xsim_kevent_qos *changes,in
                        unsigned long *available,unsigned int flags)
 {
     if(trace_enabled())_simple_dprintf(2,"xsim_workqueue kevent_qos fd=%d changes=%d events=%d flags=0x%x\n",descriptor,nchanges,nevents,flags);
-    (void)data;(void)available;
     if(nchanges<0 || nevents<0 || nchanges>EVENTS || nevents>EVENTS)return -22;
     if((nchanges && !changes) || (nevents && !events))return -14;
     if(flags&~(WORKQ|IMMEDIATE|ERROR_EVENTS|8U))return -45;
@@ -768,7 +783,7 @@ long xsim_sys_kevent_qos(int descriptor,const struct xsim_kevent_qos *changes,in
         event_enter();
         for(int index=0;index<nchanges;index++) {
             const struct xsim_kevent_qos *change=&changes[index];
-            struct event_request **entry=event_find(change->ident,change->filter),*allocated=0;
+            struct event_request **entry=event_find(change->ident,change->filter,change->flags,change->udata),*allocated=0;
             int error=0;
             if(!*entry && (change->flags&1) && !(change->flags&2)) {
                 allocated=malloc(sizeof(*allocated));
@@ -784,7 +799,8 @@ long xsim_sys_kevent_qos(int descriptor,const struct xsim_kevent_qos *changes,in
                     if(*entry) {struct event_request *old=*entry;*entry=old->next;free(old);}
                 } else if(*entry || allocated) {
                     if(allocated) {
-                        *allocated=(struct event_request){.ident=change->ident,.filter=change->filter,.qos=change->qos};
+                        *allocated=(struct event_request){.ident=change->ident,.udata=change->udata,
+                            .filter=change->filter,.specific=change->flags&UDATA_SPECIFIC,.qos=change->qos};
                         *entry=allocated;allocated=0;
                     } else if(change->qos) (*entry)->qos=change->qos;
                 }
@@ -802,17 +818,15 @@ long xsim_sys_kevent_qos(int descriptor,const struct xsim_kevent_qos *changes,in
         }
         event_leave();event_wake();return count;
     }
-    /* Workqueue callers receive synchronous receipts only; readiness is sent
-     * by the real manager to the registered callback. */
-    unsigned int sync_flags=flags&~(WORKQ|8U);
-    if(flags&WORKQ)sync_flags|=ERROR_EVENTS|IMMEDIATE;
     /* Public descriptor queues retain their original engine. Named/default
      * queues belong to our registry. A numeric fd alone cannot select one. */
-    int result=(flags&WORKQ || xsim_kqueue_owns_fd(descriptor))?
-        kevent64(descriptor,changes64,nchanges,events64,nevents,sync_flags,0):
-        descriptor_kevent64(descriptor,changes64,nchanges,events64,nevents,sync_flags,0);
+    struct xsim_kevent_qos details[EVENTS]={0};
+    int result=xsim_kqueue_owns_fd(descriptor)?
+        kevent64_qos_data_impl(descriptor,changes64,nchanges,events64,nevents,flags,0,
+                               changes,details,data,data?available:0):
+        descriptor_kevent64(descriptor,changes64,nchanges,events64,nevents,flags&~8U,0);
     if(result<0)return -*__error();
-    for(int index=0;index<result;index++)from64(&events[index],&events64[index]);
+    for(int index=0;index<result;index++)from64(&events[index],&events64[index],&details[index]);
     return result;
 }
 long sys_kevent_qos(int descriptor,const struct xsim_kevent_qos *changes,int nchanges,

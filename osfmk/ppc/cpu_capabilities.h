@@ -38,7 +38,9 @@
  */
 
 #ifndef	__ASSEMBLER__
-
+#include <stdint.h>
+#include <sys/commpage.h>
+ 
 extern int _cpu_capabilities;
 
 #endif /* __ASSEMBLER__ */
@@ -146,16 +148,17 @@ static __inline__ int _NumCPUs( void ) { return (_cpu_capabilities & kNumCPUs) >
 
 #define _COMM_PAGE_SIGNATURE			(_COMM_PAGE_BASE_ADDRESS+0x000)	// first few bytes are a signature
 #define _COMM_PAGE_VERSION				(_COMM_PAGE_BASE_ADDRESS+0x01E)	// 16-bit version#
-#define	_COMM_PAGE_THIS_VERSION			2								// this is version 2 of the commarea format
-
+#define	_COMM_PAGE_THIS_VERSION			3								// Darling: 3 (Apple's is 2) adds KERNEL_PAGE_SHIFT; mirrored in darling src/startup/mldr/emu/ppc/emu_ppc_commpage.c
+  
 #define _COMM_PAGE_CPU_CAPABILITIES		(_COMM_PAGE_BASE_ADDRESS+0x020)	// mirror of extern int _cpu_capabilities
 #define _COMM_PAGE_NCPUS				(_COMM_PAGE_BASE_ADDRESS+0x021)	// number of configured CPUs
 #define _COMM_PAGE_ALTIVEC				(_COMM_PAGE_BASE_ADDRESS+0x024)	// nonzero if Altivec available
 #define _COMM_PAGE_64_BIT				(_COMM_PAGE_BASE_ADDRESS+0x025)	// nonzero if 64-bit processor
 #define _COMM_PAGE_CACHE_LINESIZE		(_COMM_PAGE_BASE_ADDRESS+0x026)	// cache line size (16-bit field)
-
-#define _COMM_PAGE_UNUSED1				(_COMM_PAGE_BASE_ADDRESS+0x028)	// 24 unused bytes
-
+ 
+#define _COMM_PAGE_KERNEL_PAGE_SHIFT	(_COMM_PAGE_BASE_ADDRESS+0x028)	// uint8_t kernel vm page shift (Darling mldr, version >= 3)
+#define _COMM_PAGE_UNUSED1				(_COMM_PAGE_BASE_ADDRESS+0x029)	// 23 unused bytes
+ 
 #define _COMM_PAGE_2_TO_52				(_COMM_PAGE_BASE_ADDRESS+0x040)	// double float constant 2**52
 #define _COMM_PAGE_10_TO_6				(_COMM_PAGE_BASE_ADDRESS+0x048)	// double float constant 10**6
 #define _COMM_PAGE_MAGIC_FE             (_COMM_PAGE_BASE_ADDRESS+0x050) // magic constant 0xFEFEFEFEFEFEFEFF (to find 0s)

@@ -149,6 +149,7 @@ L2:
 	addl		$1, (%rdx)
 #ifdef DARLING
 	ret
+	UNWIND_EPILOGUE
 #else
 	jmp		*%rdi
 #endif

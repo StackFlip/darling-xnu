@@ -122,6 +122,10 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 		return 0;
 	}
 
+	if ((level == XNU_IPPROTO_IP && optname == BSD_IP_DONTFRAG) ||
+		(level == XNU_IPPROTO_IPV6 && optname == BSD_IPV6_DONTFRAG))
+		return sockopt_extra_get_dontfrag(fd, level, optval, optlen);
+
 	// XNU keeps these options itself; Linux has no equivalent with the same numbering or scale.
 	if (level == BSD_SOL_SOCKET && (optname == BSD_SO_TRAFFIC_CLASS ||
 		optname == BSD_SO_RECV_TRAFFIC_CLASS || optname == BSD_SO_NET_SERVICE_TYPE))
@@ -189,12 +193,6 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 				btv->tv_sec = ltv.tv_sec;
 				btv->tv_usec = (int32_t)ltv.tv_usec;
 			}
-		}
-		else if (level == XNU_IPPROTO_IP && optname == BSD_IP_DONTFRAG &&
-			 optval && optlen && *optlen >= (int)sizeof(int))
-		{
-			int* v = (int*) optval;
-			*v = (*v >= 2) ? 1 : 0;
 		}
 		else if (level == XNU_IPPROTO_TCP && optname == BSD_TCP_CONNECTIONTIMEOUT &&
 			 optval && optlen && *optlen >= (int)sizeof(int))

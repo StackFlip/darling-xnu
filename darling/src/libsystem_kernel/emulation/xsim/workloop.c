@@ -26,7 +26,7 @@ extern int pthread_create(pthread_t *,const void *,void *(*)(void *),void *);
 extern int pthread_detach(pthread_t);
 extern int pthread_join(pthread_t,void **);
 extern int pthread_atfork(void (*)(void),void (*)(void),void (*)(void));
-extern void xsim_kqueue_spawn_prepare(void),xsim_kqueue_spawn_parent(void),xsim_kqueue_spawn_child(void);
+extern void xsim_kqueue_spawn_child(void);
 extern pthread_t pthread_self(void);
 extern uint32_t pthread_mach_thread_np(pthread_t);
 extern void _pthread_setspecific_static(unsigned long,const void *);
@@ -37,6 +37,12 @@ struct timespec {long sec,nsec;};
 struct event64 {uint64_t ident;int16_t filter;uint16_t flags;uint32_t fflags;int64_t data;uint64_t udata,ext[2];};
 extern int kqueue_impl(void);
 extern int kevent64_impl(int,const struct event64 *,int,struct event64 *,int,unsigned int,const struct timespec *);
+/* The event detail carries the note's QoS and, for a received Mach message, its
+ * QoS and auxiliary length, which event64 cannot represent. Messages are
+ * received into the data area, whose remaining size is updated. */
+extern int kevent64_qos_data_impl(int,const struct event64 *,int,struct event64 *,int,unsigned int,
+                                  const struct timespec *,const struct xsim_kevent_qos *,
+                                  struct xsim_kevent_qos *,void *,size_t *);
 extern int kqueue_close(int);
 extern void kqueue_closed_fd(int);
 #define kqueue kqueue_impl
@@ -118,26 +124,6 @@ static struct servicer *creator_servicer;
 static int creator_result,creator_running;
 static struct servicer *idle_servicers;
 static unsigned int idle_servicer_count;
-/* All named-queue engine calls hold state_lock. The hook must not acquire it:
- * it runs synchronously inside that same real engine call. Other engine users
- * retain their normal buffer; atomic ownership excludes their thread. */
-static _Atomic(pthread_t) data_thread;
-static uint64_t data_address,data_length;
-static uint64_t data_message_qos,data_auxiliary_length;
-/* kevent64 has only two ext words. Preserve the genuine four-word server
- * result across this synchronous engine boundary for kevent_id consumers. */
-void xsim_workloop_set_mach_result(uint64_t qos,uint64_t auxiliary_length)
-{
-    pthread_t owner=atomic_load_explicit(&data_thread,memory_order_acquire);
-    if(!owner || owner!=pthread_self())return;
-    data_message_qos=qos;data_auxiliary_length=auxiliary_length;
-}
-int xsim_workloop_get_mach_data(uint64_t *address,uint64_t *length)
-{
-    pthread_t owner=atomic_load_explicit(&data_thread,memory_order_acquire);
-    if(!owner || owner!=pthread_self())return 0;
-    *address=data_address;*length=data_length;return 1;
-}
 /* Optional diagnostics use raw Linux file operations, avoiding close hooks
  * while the registry lock is held. Each line is a cumulative loop snapshot. */
 extern char *getenv(const char *);
@@ -252,13 +238,11 @@ void xsim_workloop_fork_child(void)
 #endif
         free_extra_slabs(loops);
         free(loops);loops=next;}
-    atomic_store_explicit(&data_thread,0,memory_order_relaxed);
     /* Only the forking thread survives; the manager creator did not, nor did
      * any parked manager or worker. Their semaphores belong to the parent. */
     creator_running=0;
     for(struct servicer *s=idle_servicers,*next;s;s=next){next=s->next;free(s);}
     idle_servicers=0;idle_servicer_count=0;
-    data_address=data_length=data_message_qos=data_auxiliary_length=0;
     atomic_store_explicit(&registration_pid,pid,memory_order_relaxed);
     /* This callback may run immediately after registration, before the
      * registering parent thread publishes its ready state. */
@@ -269,8 +253,7 @@ void xsim_workloop_fork_child(void)
     atomic_store_explicit(&cached_outside_qos_state,0,memory_order_relaxed);
     /* Immutable callback registration and base_nice remain valid in child. */
 }
-static void workloop_atfork_prepare(void){xsim_workloop_fork_prepare();xsim_kqueue_spawn_prepare();}
-static void workloop_atfork_parent(void){xsim_kqueue_spawn_parent();xsim_workloop_fork_parent();}
+/* The fork system call itself holds the engine's locks. */
 static void workloop_atfork_child(void){xsim_kqueue_spawn_child();xsim_workloop_fork_child();}
 static int register_fork_handlers(void)
 {
@@ -287,7 +270,7 @@ static int register_fork_handlers(void)
         int state=atomic_load_explicit(&fork_registration,memory_order_acquire);
         if(state==2)return 0;
         if(state==0 && atomic_compare_exchange_weak_explicit(&fork_registration,&state,1,memory_order_acq_rel,memory_order_acquire)) {
-            int error=pthread_atfork(workloop_atfork_prepare,workloop_atfork_parent,workloop_atfork_child);
+            int error=pthread_atfork(xsim_workloop_fork_prepare,xsim_workloop_fork_parent,workloop_atfork_child);
             atomic_store_explicit(&fork_registration,error?0:2,memory_order_release);
             return error;
         }
@@ -755,10 +738,11 @@ static int ordinary_change(struct loop *loop,struct xsim_kevent_qos *event)
         wake_loop(loop);return 0;
     }
     if(!note) {
-        /* The linked engine keeps one live note per udata for descriptors, but
-         * keys the other filters by ident/filter only. Distinct live udata
-         * registrations of those are unsupported, not silently merged. */
-        if(!fd_filter(event->filter))for(struct note_slab *slab=&loop->first_slab;slab;slab=slab->next)
+        /* The linked engine keeps one live note per udata for descriptors,
+         * Mach ports and processes, but keys the other filters by ident/filter
+         * only. Distinct live udata registrations of those are unsupported,
+         * not silently merged. */
+        if(!fd_filter(event->filter) && event->filter!=-5 && event->filter!=-8)for(struct note_slab *slab=&loop->first_slab;slab;slab=slab->next)
             for(int i=0;i<SLAB_CAPACITY;i++)if(slab->notes[i].used && !slab->notes[i].detached &&
                 slab->notes[i].event.ident==event->ident && slab->notes[i].event.filter==event->filter)return 45;
         note=empty_note(loop);if(!note)return 12;
@@ -820,11 +804,13 @@ static int collect(struct loop *loop,struct xsim_kevent_qos *output,int capacity
     }
     while(count<capacity) {
         struct event64 event={0};
-        data_address=address;data_length=*residual;
-        data_message_qos=data_auxiliary_length=0;
-        atomic_store_explicit(&data_thread,pthread_self(),memory_order_release);
-        int result=kevent64(loop->descriptor,0,0,&event,1,IMMEDIATE,0);
-        atomic_store_explicit(&data_thread,0,memory_order_release);
+        struct xsim_kevent_qos detail={0};
+        /* As in XNU, only automatic MACH_RCV_MSG notes receive into the
+         * supplied area. A message too large for the rest of it stays queued
+         * and reports its required size. */
+        size_t left=*residual;
+        int result=kevent64_qos_data_impl(loop->descriptor,0,0,&event,1,IMMEDIATE,0,
+                                          0,&detail,(void *)(uintptr_t)address,&left);
         if(result<0)return -*__error();
         if(!result)break;
         struct xsim_kevent_qos identity={.ident=event.ident,.filter=event.filter,.flags=event.flags,.udata=event.udata};
@@ -833,17 +819,8 @@ static int collect(struct loop *loop,struct xsim_kevent_qos *output,int capacity
         struct xsim_kevent_qos delivered=note->event;
         delivered.flags=event.flags;delivered.fflags=event.fflags;delivered.data=event.data;
         delivered.udata=event.udata;delivered.ext[0]=event.ext[0];delivered.ext[1]=event.ext[1];
-        delivered.ext[2]=data_message_qos;delivered.ext[3]=data_auxiliary_length;
-        /* Genuine XNU receives into the supplied arena only for automatic
-         * MACH_RCV_MSG notes. TOO_LARGE leaves the real message queued and
-         * reports its required size instead of consuming arena bytes. */
-        if(event.filter==-8 && (note->event.fflags&2U) && !note->event.ext[1] &&
-           event.fflags!=0x10004004U) {
-            if(data_auxiliary_length>UINT64_MAX-event.ext[1])return -5;
-            uint64_t length=event.ext[1]+data_auxiliary_length;
-            if(length>*residual || (length && event.ext[0]!=address))return -5;
-            *residual-=length;address+=length;
-        }
+        delivered.ext[2]=detail.ext[2];delivered.ext[3]=detail.ext[3];
+        address+=*residual-left;*residual=left;
         loop->deliveries++;
         if(event.fflags==0x10004004U)loop->too_large[stats_class(note->event.flags)]++;
         /* Level-triggered descriptors and overlarge messages remain ready

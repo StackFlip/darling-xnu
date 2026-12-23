@@ -13,9 +13,11 @@
 #include <mach/vm_page_size.h>
 #include <darling/emulation/conversion/mman/duct_mman.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/fcntl/fcntl.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darlingserver/rpc.h>
 
 /* maximum protection, as XNU keeps it per map entry.
  *
@@ -445,17 +447,59 @@ static void* mmap_low(unsigned long len, int prot, int flags, int fd, long long 
 }
 #endif
 
+// darlingserver only has something to forget once this process (or the one it was forked from) registered a shared
+// anonymous mapping. Most never do, and every munmap() and every fixed mmap() would otherwise wait for the server.
+static bool shared_memory_registered;
+
+static void unregister_shared_memory(uint64_t address, uint64_t size)
+{
+	if (__atomic_load_n(&shared_memory_registered, __ATOMIC_ACQUIRE))
+		dserver_rpc_unregister_shared_memory(address, size);
+}
+
 void* __attribute__((visibility("default"))) xsim_original_sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long long pos)
 {
 	int linux_prot;
 	int linux_flags = 0;
+	int shared_anonymous_fd = -1;
+	unsigned long shared_anonymous_size = 0;
 	void* ret;
 
 	linux_prot = prot_bsd_to_linux(prot);
 
+	if ((flags & (MAP_ANON | MAP_SHARED)) == (MAP_ANON | MAP_SHARED)) {
+		unsigned long page_mask = dc_page_size() - 1;
+		long truncated;
+
+		if (len > ~0ul - page_mask)
+			return (void*)(long)-EINVAL;
+		shared_anonymous_size = (len + page_mask) & ~page_mask;
+
+		shared_anonymous_fd = LINUX_SYSCALL(__NR_memfd_create,
+			"darling-shared-anonymous", LINUX_MFD_CLOEXEC);
+		if (shared_anonymous_fd < 0) {
+			return (void*)(long)errno_linux_to_bsd(shared_anonymous_fd);
+		}
+#ifdef __NR_ftruncate64
+		truncated = LINUX_SYSCALL(__NR_ftruncate64, shared_anonymous_fd,
+			LL_ARG(shared_anonymous_size));
+#else
+		truncated = LINUX_SYSCALL(__NR_ftruncate, shared_anonymous_fd,
+			LL_ARG(shared_anonymous_size));
+#endif
+		if (truncated < 0) {
+			LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
+			return (void*)(long)errno_linux_to_bsd(truncated);
+		}
+		fd = shared_anonymous_fd;
+		// MAP_ANON ignores the caller's file offset. The memfd used to implement
+		// it must therefore always be mapped from its beginning.
+		pos = 0;
+	}
+
 	// if (flags & MAP_32BIT)
 	// 	linux_flags |= LINUX_MAP_32BIT;
-	if (flags & MAP_ANON)
+	if ((flags & MAP_ANON) && shared_anonymous_fd < 0)
 		linux_flags |= LINUX_MAP_ANONYMOUS;
 	if (flags & MAP_FIXED)
 		linux_flags |= LINUX_MAP_FIXED;
@@ -498,10 +542,33 @@ void* __attribute__((visibility("default"))) xsim_original_sys_mmap(void* start,
 	}
 #endif
 
-	if ((unsigned long)ret > (unsigned long) -4096)
+	if ((unsigned long)ret > (unsigned long) -4096) {
+		if (shared_anonymous_fd >= 0)
+			LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
 		ret = (void*)(long) errno_linux_to_bsd((int)(long) ret);
-	else
+	} else if (shared_anonymous_fd >= 0) {
+		if (flags & MAP_FIXED)
+			unregister_shared_memory((uint64_t)(uintptr_t)ret,
+				shared_anonymous_size);
+		__atomic_store_n(&shared_memory_registered, true, __ATOMIC_RELEASE);
+		int registered = dserver_rpc_register_shared_memory(shared_anonymous_fd,
+			(uint64_t)(uintptr_t)ret, shared_anonymous_size);
+		LINUX_SYSCALL(__NR_close, shared_anonymous_fd);
+		if (registered < 0) {
+			LINUX_SYSCALL(__NR_munmap, ret, len);
+			ret = (void*)(long)errno_linux_to_bsd(registered);
+		} else {
+			__darling_maxprot_forget((unsigned long) ret, len);
+		}
+	} else {
+		if (flags & MAP_FIXED) {
+			unsigned long page_mask = dc_page_size() - 1;
+			if (len <= ~0ul - page_mask)
+				unregister_shared_memory((uint64_t)(uintptr_t)ret,
+					(len + page_mask) & ~page_mask);
+		}
 		__darling_maxprot_forget((unsigned long) ret, len); /* a new mapping has the full maximum */
+	}
 
 	return ret;
 }
@@ -513,8 +580,13 @@ long __attribute__((visibility("default"))) xsim_original_sys_munmap(void* addr,
 	ret = LINUX_SYSCALL2(__NR_munmap, addr, len);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
-	else
+	else {
+		unsigned long page_mask = dc_page_size() - 1;
+		if (len <= ~0ul - page_mask)
+			unregister_shared_memory((uint64_t)(uintptr_t)addr,
+				(len + page_mask) & ~page_mask);
 		__darling_maxprot_forget((unsigned long) addr, len);
+	}
 
 	return ret;
 }
@@ -543,11 +615,14 @@ long sys_mincore(void* addr, unsigned long len, unsigned char* vec)
 	unsigned long start = (unsigned long) addr;
 	unsigned long end;
 
-	// Darwin accepts any address: it truncates the start to a page boundary
-	// and rounds the end up. A zero length succeeds and a range that wraps
-	// is EINVAL. Linux requires a page-aligned start (EINVAL otherwise), so
-	// align it here; Linux rounds the length up itself. Unmapped pages
-	// still fail with ENOMEM from Linux.
+	// QUIRK: any address is accepted. The result covers the pages from the
+	// one holding addr to the one holding the last byte of the range, one vec
+	// entry per page, and a zero length succeeds without writing to vec;
+	// Linux fails an address that is not page aligned with EINVAL. The man
+	// page does not say either way. Evidence: black-box observation on
+	// macOS 26.7.3, x86_64 and arm64 (tier 2).
+	// Test: tests/src/mincore_unaligned.c (darling repository)
+	// A range that wraps is EINVAL, and unmapped pages fail with ENOMEM.
 	if (len == 0)
 		return 0;
 	if (__builtin_add_overflow(start, len, &end) || end > ~0UL - 4095)
@@ -632,6 +707,7 @@ int __darling_mseal_range(void* addr, unsigned long len, int prot)
 		ret = errno_linux_to_bsd(ret);
 		goto fail;
 	}
+	unregister_shared_memory((uint64_t)(uintptr_t)addr, len);
 
 	ret = LINUX_SYSCALL(__NR_mseal, addr, len, 0);
 	if (ret < 0)

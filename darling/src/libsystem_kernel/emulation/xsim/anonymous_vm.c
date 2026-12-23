@@ -2003,12 +2003,20 @@ long xsim_sys_mmap(void *address,size_t size,int protection,int flags,int fd,int
     }
     unlock(token);return result;
 }
+extern void ksyn_block_signals(unsigned long long *old);
+extern void ksyn_restore_signals(const unsigned long long *old);
+extern void kqueue_prefork(void),kqueue_postfork(_Bool child);
 long xsim_sys_fork(void)
 {
     /* This is the actual checked fork entry, also used by vfork and spawn.
      * Fork cannot snapshot the interval between mmap and MADV_DONTFORK.
      * Child-side helpers may reacquire the copied lock using the new PID.
      */
+    /* libkqueue maps memory while it holds its locks, so take them before our
+     * lock. xsim_original_sys_fork() releases them in both processes. */
+    unsigned long long signals;
+    ksyn_block_signals(&signals);
+    kqueue_prefork();
 #ifdef XSIM_SANDBOX_BACKEND
     struct xsim_sandbox_fork origin;
     xsim_sandbox_fork_prepare(&origin);
@@ -2016,7 +2024,9 @@ long xsim_sys_fork(void)
     struct lock_token token=lock();
     int snapshot_count=0;
     long prepared=share_snapshots_prepare(fork_snapshots,&snapshot_count);
-    if(prepared){unlock(token);return prepared;}
+    if(prepared){
+        unlock(token);kqueue_postfork(0);ksyn_restore_signals(&signals);return prepared;
+    }
 #ifdef XSIM_SANDBOX_BACKEND
     xsim_sandbox_fork_arm(&origin);
 #endif
@@ -2030,6 +2040,7 @@ long xsim_sys_fork(void)
     xsim_sandbox_fork_finish(&origin,result);
     token=lock();xsim_sandbox_fork_retire(&origin);unlock(token);
 #endif
+    ksyn_restore_signals(&signals);
     return result;
 }
 int xsim_mach_vm_purgable_control(uint32_t task,uint64_t address,int control,int *state)

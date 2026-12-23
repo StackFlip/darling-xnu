@@ -9,10 +9,6 @@ void xsim_workloop_closed_fd(int);
 long xsim_sys_kevent_id(uint64_t,const struct xsim_kevent_qos *,int,
                        struct xsim_kevent_qos *,int,void *,unsigned long *,unsigned int);
 long xsim_sys_kqueue_workloop_ctl(unsigned long,unsigned long,const void *,unsigned long);
-/* Optional genuine libkqueue hook, invoked only during its Mach receive.
- * 1 supplies the active workloop arena (including a real zero-sized arena);
- * 0 leaves ordinary kevent64's existing default-buffer behavior unchanged. */
-int xsim_workloop_get_mach_data(uint64_t *address,uint64_t *length);
 /* Diagnostic lifecycle API: waits for real callbacks and releases backing
  * descriptors/semaphores. It rejects outstanding synchronous waiters. */
 int xsim_workloop_destroy(uint64_t);

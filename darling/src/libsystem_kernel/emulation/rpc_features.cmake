@@ -9,6 +9,7 @@ foreach(name IN ITEMS
 	get_executable_uuid get_platform_identity get_system_config host_pid pid_for_host_pid process_uidgid
 	iosurface_copy_gpu_buffer iosurface_get_state iosurface_lookup iosurface_publish_gpu_buffer
 	iosurface_release iosurface_retain iosurface_set_usage
+	mk_timer_arm_leeway
 	kernel_control_attach_utun kernel_control_open kernel_control_query
 	pthread_testcancel set_platform_identity set_system_config stopped_at_start take_sigexc_stop wait_system_config)
 	if(rpc MATCHES "int dserver_rpc_${name}\\(")
@@ -42,4 +43,6 @@ check_rpc(checkin 3 4)
 check_rpc(interrupt_enter 0 1)
 check_rpc(set_thread_handles 2 3)
 check_rpc(sigprocess 8 12)
+# The extended form also takes the path of the program, as checkout does.
+check_rpc(spawn_exec_checkout 6 8)
 file(WRITE "${OUTPUT}" "${features}")

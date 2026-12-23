@@ -26,6 +26,8 @@
 
 #include <darlingserver/rpc.h>
 #include <darlingserver/rpc-supplement.h>
+#include <xsim_rpc_features.h>
+#include <darling/emulation/linux_premigration/resources/dserver-rpc-ring.h>
 
 #define UNIMPLEMENTED_TRAP() { char msg[] = "Called unimplemented Mach trap: "; write(2, msg, sizeof(msg)-1); write(2, __FUNCTION__, sizeof(__FUNCTION__)-1); write(2, "\n", 1); }
 
@@ -41,7 +43,8 @@ mach_port_name_t mach_reply_port_impl(void)
 mach_port_name_t thread_self_trap_impl(void)
 {
 	unsigned int port_name;
-	if (dserver_rpc_thread_self_trap(&port_name) != 0) {
+	if (!dserver_ring_get_port(dserver_callnum_thread_self_trap, &port_name) &&
+		dserver_rpc_thread_self_trap(&port_name) != 0) {
 		port_name = MACH_PORT_NULL;
 	}
 	return port_name;
@@ -50,7 +53,8 @@ mach_port_name_t thread_self_trap_impl(void)
 mach_port_name_t host_self_trap_impl(void)
 {
 	unsigned int port_name;
-	if (dserver_rpc_host_self_trap(&port_name) != 0) {
+	if (!dserver_ring_get_port(dserver_callnum_host_self_trap, &port_name) &&
+		dserver_rpc_host_self_trap(&port_name) != 0) {
 		port_name = MACH_PORT_NULL;
 	}
 	return port_name;
@@ -616,6 +620,7 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 
 	ret = mprotect((void*)address, size, prot);
 	if (ret == -1) {
+		const int error = errno;
 		if (copy) {
 			/* restore each subrange's original cap, so a failed COPY leaves
 			 * the table exactly as it was */
@@ -624,7 +629,7 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
 			else
 				__darling_maxprot_record(address, size, saved_max);
 		}
-		return KERN_FAILURE;
+		return error == EACCES ? KERN_PROTECTION_FAILURE : KERN_FAILURE;
 	}
 
 	return KERN_SUCCESS;
@@ -1227,6 +1232,25 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
 	}
 
 	return code;
+}
+
+// The order of the arguments is the one of osfmk/mach/mk_timer.h: the flags come before the times. The leeway and the
+// flags are for the server's timer call, which keeps their XNU meaning. A server without that call gets the plain one:
+// the timer then fires at its expiry time, which the leeway allows.
+kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t flags, uint64_t expire_time, uint64_t leeway)
+{
+#ifdef XSIM_RPC_HAS_MK_TIMER_ARM_LEEWAY
+	int code = dserver_rpc_mk_timer_arm_leeway(name, darling_mach_to_ns(expire_time), darling_mach_to_ns(leeway), flags);
+
+	if (code < 0) {
+		__simple_printf("mk_timer_arm_leeway failed (internally): %d\n", code);
+		__simple_abort();
+	}
+
+	return code;
+#else
+	return mk_timer_arm_impl(name, expire_time);
+#endif
 }
 
 kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time)

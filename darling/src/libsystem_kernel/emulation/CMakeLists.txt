@@ -108,6 +108,7 @@ set(linux_premigration_sources
 	src/linux_premigration/ext/uname.c
 	src/linux_premigration/misc/ioctl.c
 	src/linux_premigration/resources/dserver-rpc-defs.c
+	src/linux_premigration/resources/dserver-rpc-ring.c
 	src/linux_premigration/signal/arm64_insn_emu.c
 	src/linux_premigration/signal/arm64_insn_table.c
 	src/linux_premigration/signal/arm64_insn_table_crypto.c
@@ -194,6 +195,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/ioctl/ioctl.c
 	src/xnu_syscall/bsd/impl/kqueue/kevent.c
 	src/xnu_syscall/bsd/impl/kqueue/kevent64.c
+	src/xnu_syscall/bsd/impl/kqueue/kevent_id.c
 	src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 	src/xnu_syscall/bsd/impl/kqueue/kqueue.c
 	src/xnu_syscall/bsd/impl/misc/abort_with_payload.c
@@ -203,6 +205,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/misc/csrctl.c
 	src/xnu_syscall/bsd/impl/misc/fileport_makefd.c
 	src/xnu_syscall/bsd/impl/misc/fileport_makeport.c
+	src/xnu_syscall/bsd/impl/bsdthread/work_interval_ctl.c
 	src/xnu_syscall/bsd/impl/misc/fsctl.c
 	src/xnu_syscall/bsd/impl/misc/fsgetpath.c
 	src/xnu_syscall/bsd/impl/misc/getentropy.c
@@ -214,6 +217,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/misc/kdebug_trace.c
 	src/xnu_syscall/bsd/impl/misc/mac_syscall.c
 	src/xnu_syscall/bsd/impl/misc/os_fault_with_payload.c
+	src/xnu_syscall/bsd/impl/misc/sandbox_policy.c
 	src/xnu_syscall/bsd/impl/misc/proc_info.c
 	src/xnu_syscall/bsd/impl/misc/ptrace.c
 	src/xnu_syscall/bsd/impl/misc/reboot.c
@@ -505,7 +509,6 @@ set(xsim_folded_sources
 	xsim/anonymous_vm.c
 	xsim/bootargs.c
 	xsim/bootargs_sysctl.c
-	xsim/channel.c
 	xsim/credentials.c
 	xsim/csops_status.c
 	xsim/fileport.c
@@ -515,7 +518,6 @@ set(xsim_folded_sources
 	xsim/kernel_init.c
 	xsim/mach_msg2.c
 	xsim/mach_msg_aux.c
-	xsim/mk_timer_arm_leeway.c
 	xsim/process_lifecycle.c
 	xsim/proc_info.c
 	xsim/proc_info_platform_trace.c
@@ -526,7 +528,6 @@ set(xsim_folded_sources
 	xsim/spawn_ports.c
 	xsim/ulock.c
 	xsim/unfair_lock_forward.c
-	xsim/voucher.c
 	xsim/voucher_trap.c
 	xsim/workloop.c
 	xsim/workqueue.c

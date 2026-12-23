@@ -68,6 +68,22 @@ static long sys_persona(uint32_t operation, uint32_t flags, void* info, void* id
 	return -ENOSYS;
 }
 
+/* No filesystem here has quotas, which XNU reports like this. */
+static long sys_quotactl(const char* path, int command, int id, void* address)
+{
+	(void)path;
+	(void)command;
+	(void)id;
+	(void)address;
+	return -ENOTSUP;
+}
+
+/* os_proc_available_memory(): 0, as on macOS and in its simulators, where processes have no memory limit. */
+static long sys_memorystatus_available_memory(void)
+{
+	return 0;
+}
+
 #include <stddef.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -708,6 +724,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[157] = sys_statfs,
 	[158] = sys_fstatfs,
 	[159] = sys_unmount,
+	[165] = sys_quotactl,
 #ifndef VARIANT_DYLD
 	[169] = xsim_sys_csops,
 #else
@@ -1025,6 +1042,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[527] = sys_ntp_adjtime,
 	[528] = sys_ntp_gettime,
 	[529] = sys_os_fault_with_payload,
+	[534] = sys_memorystatus_available_memory,
 	[538] = sys_task_inspect_for_pid,
 	[539] = sys_task_read_for_pid,
 	[540] = sys_preadv,

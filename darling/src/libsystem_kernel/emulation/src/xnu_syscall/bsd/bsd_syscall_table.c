@@ -78,6 +78,17 @@ static long sys_quotactl(const char* path, int command, int id, void* address)
 	return -ENOTSUP;
 }
 
+/* XNU requires root or an entitlement for all commands, except those about freezing a process on iOS devices. */
+static long sys_memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void* buffer, unsigned long size)
+{
+	(void)command;
+	(void)pid;
+	(void)flags;
+	(void)buffer;
+	(void)size;
+	return -EPERM;
+}
+
 /* os_proc_available_memory(): 0, as on macOS and in its simulators, where processes have no memory limit. */
 static long sys_memorystatus_available_memory(void)
 {
@@ -990,6 +1001,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[431] = sys_fileport_makefd,
 #endif
 	[432] = sys_audit_session_port,
+	[440] = sys_memorystatus_control,
 	[441] = sys_guarded_open_np,
 	[442] = sys_guarded_close_np,
 	[443] = sys_guarded_kqueue_np,

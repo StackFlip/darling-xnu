@@ -35,6 +35,8 @@
 // universal binary, mostly the PowerPC half under Rosetta. Without a list of its own, a start in a process that has an
 // affinity uses [affinity, CPU_TYPE_ANY]. A PowerPC process has the affinity PowerPC from its start: the programs it
 // starts stay PowerPC when they have a PowerPC half (inference from Rosetta's behaviour, as the maintainer specified).
+// An ARM64 process likewise starts the ARM64 half when it set no affinity: without that, the programs a translated ARM64
+// process starts on an x86-64 host would be the host's half. On an ARM64 host this is the regular order already.
 
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/binpref.h>
 
@@ -119,6 +121,13 @@ static cpu_type_t exec_affinity = CPU_TYPE_POWERPC;
 static cpu_type_t exec_affinity = 0;
 #endif
 
+// The architecture to prefer when no affinity is set. It is not an affinity: sysctl.proc_exec_affinity still reads 0.
+#if defined(__arm64__)
+#define DEFAULT_EXEC_TYPE CPU_TYPE_ARM64
+#else
+#define DEFAULT_EXEC_TYPE 0
+#endif
+
 cpu_type_t exec_affinity_get(void)
 {
 	return exec_affinity;
@@ -134,10 +143,12 @@ cpu_type_t exec_affinity_set(cpu_type_t type)
 
 int exec_affinity_prefs(cpu_type_t prefs[BINPREF_COUNT])
 {
-	if (exec_affinity == 0)
+	const cpu_type_t type = exec_affinity != 0 ? exec_affinity : DEFAULT_EXEC_TYPE;
+
+	if (type == 0)
 		return 0;
 
-	prefs[0] = exec_affinity;
+	prefs[0] = type;
 	prefs[1] = CPU_TYPE_ANY;
 	prefs[2] = 0;
 	prefs[3] = 0;

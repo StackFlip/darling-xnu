@@ -755,7 +755,7 @@ long xsim_sys_kevent_qos(int descriptor,const struct xsim_kevent_qos *changes,in
     }else if(descriptor<0)return -9;
     struct event64 changes64[EVENTS],events64[EVENTS];
     for(int index=0;index<nchanges;index++) {
-        if(changes[index].filter==-5)
+        if(trace_enabled() && changes[index].filter==-5)
             _simple_dprintf(2,"xsim_proc_workq ident=%llu flags=0x%x fflags=0x%x xflags=0x%x ext0=%llu ext1=%llu\n",
                 (unsigned long long)changes[index].ident,changes[index].flags,changes[index].fflags,
                 changes[index].xflags,(unsigned long long)changes[index].ext[0],(unsigned long long)changes[index].ext[1]);

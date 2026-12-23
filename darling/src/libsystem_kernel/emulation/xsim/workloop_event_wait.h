@@ -3,7 +3,17 @@
 #include "xsim_linux_compat.h"
 /* Linux readiness wait shared by the default queue and named work loops.
  * Collection stays in the owning engine; local wakes cover registry changes. */
-struct xsim_epoll_event {uint32_t events;uint64_t data;} __attribute__((packed));
+/* Linux packs struct epoll_event on x86_64 only (include/uapi/linux/eventpoll.h). */
+struct xsim_epoll_event {uint32_t events;uint64_t data;}
+#if defined(__x86_64__)
+__attribute__((packed))
+#endif
+;
+#if defined(__x86_64__)
+_Static_assert(sizeof(struct xsim_epoll_event)==12,"x86_64 epoll_event");
+#elif defined(__arm64__) || defined(__aarch64__)
+_Static_assert(sizeof(struct xsim_epoll_event)==16,"arm64 epoll_event");
+#endif
 struct xsim_event_wait {int poll,wake;};
 static inline void xsim_event_wait_close(struct xsim_event_wait *w)
 {

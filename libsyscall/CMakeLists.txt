@@ -238,7 +238,10 @@ foreach(operation IN ITEMS signal wait_until signal_wait_until)
 endforeach()
 foreach(arch IN ITEMS ${APPLE_ARCH_32BIT} ${APPLE_ARCH_64BIT})
 	set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/mach/vm_map-${arch}-User.c" PROPERTIES
-		COMPILE_DEFINITIONS "mach_make_memory_entry_64=xsim_original_mach_make_memory_entry_64")
+		COMPILE_DEFINITIONS "mach_make_memory_entry_64=xsim_original_mach_make_memory_entry_64;vm_inherit=xsim_original_vm_inherit")
+	set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/mach/mach_vm-${arch}-User.c" APPEND PROPERTY COMPILE_DEFINITIONS
+		"mach_make_memory_entry=xsim_original_mach_make_memory_entry"
+		"mach_vm_inherit=xsim_original_mach_vm_inherit")
 	foreach(operation IN ITEMS create destroy associate disassociate)
 		set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/mach/mach_eventlink-${arch}-User.c"
 			APPEND PROPERTY COMPILE_DEFINITIONS

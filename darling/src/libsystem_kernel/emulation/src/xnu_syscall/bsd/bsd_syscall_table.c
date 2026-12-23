@@ -799,6 +799,7 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 #else
 	[244] = sys_posix_spawn,
 #endif
+	[250] = sys_minherit,
 	[254] = sys_semctl,
 	[255] = sys_semget,
 	[256] = sys_semop,

@@ -168,11 +168,12 @@ static int share_convert(uint64_t address,uint64_t size,long *keep_fd_out)
     if(!share_region_at(address,&region)||region.shared||
        (region.anonymous?(region.protection!=3&&region.protection!=1):region.protection!=1)||
        size>UINT64_MAX-address||address+size>region.end)return K_NOT_SUPPORTED;
-    for(int i=0;i<max_used_slot;i++){
-        if(overlaps(address,size,&objects[i]))return K_NOT_SUPPORTED;
+    int maximum=(region.protection==3)?7:region.protection;
+    for(int i=0;i<max_used_slot;i++)if(overlaps(address,size,&objects[i])){
+        if(!objects[i].fixed_anon||objects[i].named||objects[i].converted)return K_NOT_SUPPORTED;
+        maximum&=objects[i].maximum;
     }
-    int slot=obj_alloc_slot();
-    if(slot<0)return K_RESOURCE_SHORTAGE;
+    if(obj_alloc_slot()<0)return K_RESOURCE_SHORTAGE;
     long uffd=-1;
     if(region.anonymous){
         uffd=share_uffd();if(uffd<0)return K_NOT_SUPPORTED;
@@ -190,8 +191,7 @@ static int share_convert(uint64_t address,uint64_t size,long *keep_fd_out)
     if(xsim_syscall(__NR_mremap,staging,size,size,3,address,0)!=(long)address)
         goto done;
     staging=-1;
-    obj_set(slot,(struct object){address,size,(int)xsim_fast_pid(),0,
-        (region.protection==3)?7:region.protection,0,1,region.protection,0});
+    obj_record((struct object){address,size,(int)xsim_fast_pid(),0,maximum,0,1,region.protection,0});
     result=0;
     if(keep_fd_out){*keep_fd_out=fd;fd=-1;}
 done:

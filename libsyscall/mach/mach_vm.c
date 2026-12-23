@@ -2,6 +2,7 @@
 #define xsim_original_mach_vm_deallocate mach_vm_deallocate
 #define xsim_original_mach_vm_map mach_vm_map
 #define xsim_original_mach_vm_protect mach_vm_protect
+#define xsim_original_mach_vm_remap mach_vm_remap
 #define xsim_original_mach_vm_purgable_control mach_vm_purgable_control
 #endif
 /*
@@ -216,7 +217,7 @@ __attribute__((visibility("default"))) xsim_original_mach_vm_map(
 }
 
 kern_return_t
-mach_vm_remap(
+__attribute__((visibility("default"))) xsim_original_mach_vm_remap(
 	mach_port_name_t target,
 	mach_vm_address_t *address,
 	mach_vm_size_t size,
@@ -311,9 +312,12 @@ vm_map(
 	vm_inherit_t inheritance)
 {
 	kern_return_t rv;
+	mach_vm_address_t mach_addr = *address;
 
-	rv = _kernelrpc_vm_map(target, address, size, mask, flags, object,
+	/* As vm_allocate(): the 64-bit routine knows more than the MIG one. */
+	rv = mach_vm_map(target, &mach_addr, size, mask, flags, object,
 	    offset, copy, cur_protection, max_protection, inheritance);
+	*address = (vm_address_t)mach_addr;
 
 	if (__syscall_logger && rv == KERN_SUCCESS) {
 		int eventTypeFlags = stack_logging_type_vm_allocate | stack_logging_type_mapped_file_or_shared_mem;
@@ -340,9 +344,12 @@ vm_remap(
 {
 	kern_return_t rv;
 
-	rv = _kernelrpc_vm_remap(target, address, size, mask, flags,
+	mach_vm_address_t mach_addr = *address;
+
+	rv = mach_vm_remap(target, &mach_addr, size, mask, flags,
 	    src_task, src_address, copy, cur_protection, max_protection,
 	    inheritance);
+	*address = (vm_address_t)mach_addr;
 
 	if (__syscall_logger) {
 		int eventTypeFlags = stack_logging_type_vm_allocate | stack_logging_type_mapped_file_or_shared_mem;

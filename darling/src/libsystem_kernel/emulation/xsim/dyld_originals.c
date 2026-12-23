@@ -115,3 +115,10 @@ int getiopolicy_np(int iotype, int scope)
 {
     return xsim_original_getiopolicy_np(iotype, scope);
 }
+
+/* dyld does not change inheritance. */
+__attribute__((visibility("default")))
+long sys_minherit(void *address, unsigned long size, int inheritance)
+{
+    return -78; /* ENOSYS */
+}

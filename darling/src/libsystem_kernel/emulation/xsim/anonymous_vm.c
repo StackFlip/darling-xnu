@@ -216,11 +216,35 @@ static int overlaps(uint64_t a,uint64_t size,const struct object *o)
 {
     return o->size&&a<o->address+o->size&&o->address<a+size;
 }
+/* Split the record that covers this address. Without a free slot the upper
+ * part loses its record; COUNT is far above what processes use. */
+static void obj_split(uint64_t at)
+{
+    for(int i=0;i<max_used_slot;i++){
+        struct object upper=objects[i];
+        if(upper.named||!upper.size||upper.address>=at||at>=upper.address+upper.size)continue;
+        int slot=obj_alloc_slot();
+        upper.size-=at-upper.address;upper.address=at;
+        objects[i].size=at-objects[i].address;
+        if(slot>=0)obj_set(slot,upper);
+        return;
+    }
+}
 static void forget(uint64_t address,uint64_t size)
 {
     if(size>UINT64_MAX-address)size=UINT64_MAX-address;
+    if(!size)return;
+    obj_split(address);obj_split(address+size);
     int limit=max_used_slot;
     for(int i=0;i<limit;i++)if(overlaps(address,size,&objects[i]))obj_clear(i);
+}
+/* Describe a new mapping. Splitting older records may take slots, so callers
+ * check for a free one before they map and get theirs here. */
+static void obj_record(struct object value)
+{
+    forget(value.address,value.size);
+    int slot=obj_alloc_slot();
+    if(slot>=0)obj_set(slot,value);
 }
 #include "memory_entry_share.h"
 #include "private_vm_share.h"
@@ -1434,6 +1458,8 @@ static void xsim_maybe_register_shared_backing(uint32_t task,uint64_t allocated,
     if(tmp_port)mach_port_deallocate(task,tmp_port);
     if(!(current&1))xsim_syscall(SYS_MPROTECT,(long)allocated,PAGE,(long)current,0,0,0);
 }
+int xsim_mach_vm_deallocate(uint32_t task,uint64_t address,uint64_t size);
+long xsim_sys_mmap(void *address,size_t size,int protection,int flags,int fd,int64_t offset);
 int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask,
     int flags,uint32_t object,uint64_t offset,int copy,int current,int maximum,int inheritance)
 {
@@ -1446,10 +1472,12 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
         /* A named entry is mapped by the server (vm_map.c:4182-4199 checks)
          * as an actual Linux shared mapping, which fork children inherit:
          * VM_INHERIT_SHARE. NONE is applied here with MADV_DONTFORK under the
-         * same fork lock. The server admits private mappings of COPY entries
-         * and refuses private mappings of SHARE entries.
+         * same fork lock, and COPY with a snapshot when the process forks.
+         * The server admits private mappings of COPY entries and refuses
+         * private mappings of SHARE entries.
          */
-        if((copy!=0&&copy!=1)||inheritance!=VM_INHERIT_NONE)return K_NOT_SUPPORTED;
+        if((copy!=0&&copy!=1)||inheritance<VM_INHERIT_SHARE||inheritance>VM_INHERIT_NONE)return K_NOT_SUPPORTED;
+        int snapshot=inheritance==VM_INHERIT_COPY;
         /* libxpc maps both large DATA (copy=1) and xpc_shmem (copy=0) with
          * paired VM_PROT_IS_MASK protections (0x43/0x43). When cur==max with
          * VM_PROT_IS_MASK, XNU vm_map.c:4176-4181 resolves both to the same
@@ -1463,7 +1491,14 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
         uint64_t rounded=0,mapped=0,hint=0;
         if(!copy_memory(&hint,(uintptr_t)address,sizeof(hint),0))return K_INVALID_ADDRESS;
         mapped=hint;
-        struct lock_token token=lock();unsigned int pid=token.pid;int slot=obj_alloc_slot();
+        struct lock_token token=lock();unsigned int pid=token.pid;
+        if(!(flags&VM_FLAGS_ANYWHERE)&&(flags&VM_FLAGS_OVERWRITE)){
+            /* The server maps into free ranges only. */
+            int cleared=xsim_mach_vm_deallocate(task,hint,size);
+            if(cleared){unlock(token);return cleared;}
+            flags&=~VM_FLAGS_OVERWRITE;
+        }
+        int slot=obj_alloc_slot();
         if(slot<0){unlock(token);return K_RESOURCE_SHORTAGE;}
         obj_set(slot,(struct object){0,0,(int)pid,0,maximum,2,0,0,0});
         if((flags&VM_FLAGS_ANYWHERE)&&
@@ -1513,7 +1548,7 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
                         unlock(token);return K_NO_SPACE;
                     }
                     uint64_t out_addr=(uint64_t)rva+mrep.within_page;
-                    int advice=xsim_syscall(SYS_MADVISE,rva,(long)mrep.map_size,MADV_DONTFORK,0,0,0);
+                    int advice=inheritance==VM_INHERIT_NONE?(int)xsim_syscall(SYS_MADVISE,rva,(long)mrep.map_size,MADV_DONTFORK,0,0,0):0;
                     int copied=!advice&&copy_memory(&out_addr,(uintptr_t)address,sizeof(out_addr),1);
                     if(!copied){
                         xsim_syscall(SYS_CLOSE,mapped_fd,0,0,0,0,0);
@@ -1537,7 +1572,7 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
                     }
                     if(mapped_fd>=0)xsim_syscall(SYS_CLOSE,mapped_fd,0,0,0,0,0);
                     forget((uint64_t)rva,mrep.map_size);
-                    obj_set(slot,(struct object){(uint64_t)rva,mrep.map_size,(int)pid,0,mrep.effective_max,1,0,mrep.linux_prot,0});
+                    obj_set(slot,(struct object){(uint64_t)rva,mrep.map_size,(int)pid,0,mrep.effective_max,1,snapshot,mrep.linux_prot,0});
                     unlock(token);return 0;
                 }
                 if(mapped_fd>=0)xsim_syscall(SYS_CLOSE,mapped_fd,0,0,0,0,0);
@@ -1566,7 +1601,7 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
             recorded_maximum=region.protection;
             recorded_current=region.protection;
         }
-        int advice=xsim_syscall(SYS_MADVISE,(long)base,(long)rounded,MADV_DONTFORK,0,0,0);
+        int advice=inheritance==VM_INHERIT_NONE?(int)xsim_syscall(SYS_MADVISE,(long)base,(long)rounded,MADV_DONTFORK,0,0,0):0;
         int copied=!advice&&copy_memory(&mapped,(uintptr_t)address,sizeof(mapped),1);
         if(!copied){
             uintptr_t entry=XSIM_VM_DEALLOCATE_ENTRY;
@@ -1577,7 +1612,7 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
             unlock(token);return cleanup?cleanup:(advice?K_NOT_SUPPORTED:K_INVALID_ADDRESS);
         }
         forget(base,rounded);
-        obj_set(slot,(struct object){base,rounded,(int)pid,0,recorded_maximum,1,0,recorded_current,0});
+        obj_set(slot,(struct object){base,rounded,(int)pid,0,recorded_maximum,1,snapshot,recorded_current,0});
         unlock(token);return 0;
     }
     if(offset||copy)return K_NOT_SUPPORTED;
@@ -1594,15 +1629,14 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
         uint64_t rounded=(size+PAGE-1)&~(uint64_t)(PAGE-1);
         if((hint&(PAGE-1))||(hint&mask)||hint>UINT64_MAX-rounded)return K_INVALID_ARGUMENT;
         struct lock_token token=lock();unsigned int pid=token.pid;
-        for(int i=0;i<max_used_slot;i++)if((objects[i].named||objects[i].converted)&&overlaps(hint,rounded,&objects[i])){
+        for(int i=0;i<max_used_slot;i++)if(objects[i].named&&overlaps(hint,rounded,&objects[i])){
             unlock(token);return K_NOT_SUPPORTED;
         }
         int slot=obj_alloc_slot();
         if(slot<0){unlock(token);return K_RESOURCE_SHORTAGE;}
         long allocated=xsim_linux_mmap((long)hint,(long)rounded,current,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0);
         if((uint64_t)allocated!=hint){unlock(token);return K_RESOURCE_SHORTAGE;}
-        forget(hint,rounded);
-        obj_set(slot,(struct object){hint,rounded,(int)pid,0,maximum,0,0,current,1});
+        obj_record((struct object){hint,rounded,(int)pid,0,maximum,0,0,current,1});
         unlock(token);return 0;
     }
     if(inheritance==VM_INHERIT_COPY&&(flags&VM_FLAGS_ANYWHERE)&&!(flags&VM_FLAGS_OVERWRITE)&&
@@ -1643,9 +1677,20 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
             xsim_syscall(SYS_MUNMAP,(long)result,(long)rounded,0,0,0,0);
             unlock(token);return K_INVALID_ADDRESS;
         }
-        forget(result,rounded);
-        if(slot>=0)obj_set(slot,(struct object){result,rounded,(int)pid,0,maximum,0,0,current,1});
+        if(slot>=0)obj_record((struct object){result,rounded,(int)pid,0,maximum,0,0,current,1});
+        else forget(result,rounded);
         unlock(token);return 0;
+    }
+    if(inheritance==VM_INHERIT_SHARE&&!mask&&maximum==7&&!(current&~7)&&size&&size<=INT64_MAX-PAGE&&
+       !((uint32_t)flags&~(VM_FLAGS_ANYWHERE|VM_FLAGS_ALIAS_MASK))&&(flags&VM_FLAGS_ANYWHERE)){
+        uint64_t hint=0;
+        if(!copy_memory(&hint,(uintptr_t)address,sizeof(hint),0))return K_INVALID_ADDRESS;
+        long mapped=xsim_sys_mmap((void *)(uintptr_t)(hint&~(uint64_t)(PAGE-1)),(size_t)size,current,0x1001,-1,0);
+        if(share_error(mapped))return K_NO_SPACE;
+        uint64_t result=(uint64_t)mapped;
+        if(copy_memory(&result,(uintptr_t)address,sizeof(result),1))return 0;
+        xsim_mach_vm_deallocate(task,result,size);
+        return K_INVALID_ADDRESS;
     }
     if(inheritance!=2){
         struct lock_token token=lock();
@@ -1688,8 +1733,7 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
         xsim_syscall(SYS_MUNMAP,allocated,(long)rounded,0,0,0,0);unlock(token);return K_INVALID_ADDRESS;
     }
     /* A new actual mapping can reuse a range that a raw unmap removed. */
-    forget(result,rounded);
-    obj_set(slot,(struct object){result,rounded,(int)pid,(flags&2)!=0,maximum,0,0,current,0});
+    obj_record((struct object){result,rounded,(int)pid,(flags&2)!=0,maximum,0,0,current,0});
     unlock(token);return 0;
 }
 /* The same self-task barrier covers extraction and every local mapping and
@@ -1699,6 +1743,9 @@ int xsim_mach_make_memory_entry_64(uint32_t task,uint64_t *size,uint64_t offset,
     int permission,uint32_t *handle,uint32_t parent)
 {
     if(task!=mach_task_self_)return K_NOT_SUPPORTED;
+    /* Without a flavour the entry names the memory itself, as MAP_MEM_VM_SHARE
+     * does (vm_memory_entry.c, mach_make_memory_entry_share). */
+    if(!parent&&(permission&3)&&!(permission&~(int)(XSIM_PROT_ALL|XSIM_PROT_IS_MASK)))permission|=(int)XSIM_MEM_VM_SHARE;
     if(!parent&&(permission&0x200000)!=0&&(permission&~(0x7|0x40|0x100000|0x200000))==0&&
        (permission&0x7)!=0&&size!=0&&handle!=0){
         int fast_rc=xsim_make_named_copy_fast(size,offset,permission,handle);
@@ -1845,51 +1892,19 @@ int xsim_mach_vm_deallocate(uint32_t task,uint64_t address,uint64_t size)
     }
     if(xsim_try_release_consumer_arena_addr(address,size))return 0;
     struct lock_token token=lock();
-    int any_overlap=0,all_fixed_anon=1;
+    int any_overlap=0,any_named=0;
     if(size&&address<=UINT64_MAX-size){
         for(int i=0;i<max_used_slot;i++)if(overlaps(address,size,&objects[i])){
             any_overlap=1;
-            if(!objects[i].fixed_anon||objects[i].named||objects[i].converted){all_fixed_anon=0;break;}
+            if(objects[i].named){any_named=1;break;}
         }
     }
-    if(any_overlap&&all_fixed_anon){
-        uint64_t end=address+size;
-        int splits_needed=0,used_slots=0;
-        for(int i=0;i<max_used_slot;i++){
-            if(objects[i].size&&overlaps(address,size,&objects[i])&&
-               objects[i].address<address&&end<objects[i].address+objects[i].size)splits_needed++;
-            if(objects[i].size||objects[i].named)used_slots++;
-        }
-        if(splits_needed>COUNT-used_slots){unlock(token);return K_RESOURCE_SHORTAGE;}
-        int unmap_err=xsim_syscall(SYS_MUNMAP,(long)address,(long)size,0,0,0,0)?K_INVALID_ADDRESS:0;
-        if(unmap_err){unlock(token);return unmap_err;}
-        int limit=max_used_slot;
-        for(int i=0;i<limit;i++)if(objects[i].size&&overlaps(address,size,&objects[i])){
-            uint64_t oa=objects[i].address,oend=oa+objects[i].size;
-            if(address<=oa&&oend<=end){
-                obj_clear(i);
-            }else if(oa<address&&oend<=end){
-                objects[i].size=address-oa;
-            }else if(address<=oa&&end<oend){
-                objects[i].address=end;
-                objects[i].size=oend-end;
-            }else{
-                struct object suffix={end,oend-end,objects[i].pid,0,objects[i].maximum,0,0,objects[i].current,1};
-                objects[i].size=address-oa;
-                int s=obj_alloc_slot();
-                if(s>=0)obj_set(s,suffix);
-            }
-        }
-        unlock(token);return 0;
+    if(any_overlap&&!any_named){
+        int result=xsim_syscall(SYS_MUNMAP,(long)address,(long)size,0,0,0,0)?K_INVALID_ADDRESS:0;
+        if(!result)forget(address,size);
+        unlock(token);return result;
     }
     for(int i=0;i<max_used_slot;i++)if(overlaps(address,size,&objects[i])){
-        if(objects[i].converted){
-            if(address>objects[i].address||address+size<objects[i].address+objects[i].size){unlock(token);return K_NOT_SUPPORTED;}
-            for(int j=0;j<max_used_slot;j++)if(objects[j].named&&overlaps(address,size,&objects[j])){unlock(token);return K_NOT_SUPPORTED;}
-            int result=xsim_syscall(SYS_MUNMAP,(long)address,(long)size,0,0,0,0)?K_INVALID_ADDRESS:0;
-            if(!result)forget(address,size);
-            unlock(token);return result;
-        }
         if(address!=objects[i].address||size>UINT64_MAX-(PAGE-1)||
            ((size+PAGE-1)&~(uint64_t)(PAGE-1))!=objects[i].size){unlock(token);return K_NOT_SUPPORTED;}
         int result;
@@ -1912,7 +1927,7 @@ int xsim_mach_vm_deallocate(uint32_t task,uint64_t address,uint64_t size)
 static int partial_named_overlap(uint64_t address,uint64_t size)
 {
     if(size>UINT64_MAX-address)return 1;
-    for(int i=0;i<max_used_slot;i++)if((objects[i].named||objects[i].converted)&&overlaps(address,size,&objects[i])&&
+    for(int i=0;i<max_used_slot;i++)if(objects[i].named&&overlaps(address,size,&objects[i])&&
         (address>objects[i].address||address+size<objects[i].address+objects[i].size))return 1;
     return 0;
 }
@@ -1942,7 +1957,7 @@ long xsim_sys_munmap(void *address,size_t size)
 long xsim_sys_mmap(void *address,size_t size,int protection,int flags,int fd,int64_t offset)
 {
     struct lock_token token=lock();
-    if(flags&0x10)for(int i=0;i<max_used_slot;i++)if((objects[i].named||objects[i].converted)&&overlaps((uintptr_t)address,size,&objects[i])){unlock(token);return -45;}
+    if(flags&0x10)for(int i=0;i<max_used_slot;i++)if(objects[i].named&&overlaps((uintptr_t)address,size,&objects[i])){unlock(token);return -45;}
     /* XNU bsd/kern/kern_mman.c:485-531 & vm_statistics.h:278-295: MAP_ANON
      * accepts VM_FLAGS_{ALIAS_MASK,SUPERPAGE_MASK,PURGABLE,4GB_CHUNK}
      * (0xFF070006) in fd and ignores offset. Back every MAP_SHARED|MAP_ANON
@@ -2019,16 +2034,27 @@ long xsim_sys_fork(void)
 }
 int xsim_mach_vm_purgable_control(uint32_t task,uint64_t address,int control,int *state)
 {
-    /* No unsupported operation reaches the legacy aborting server stub. */
-    if(task!=mach_task_self_||control!=1)return K_NOT_SUPPORTED;
-    struct lock_token token=lock();int found=0;
-    for(int i=0;i<max_used_slot;i++)if(objects[i].purgeable&&objects[i].size&&
-        objects[i].address<=address&&address<objects[i].address+objects[i].size){found=1;break;}
-    if(!found){unlock(token);return K_NOT_SUPPORTED;}
-    int actual=0;
-    int result=copy_memory(&actual,(uintptr_t)state,sizeof(actual),1)?0:K_INVALID_ADDRESS;
+    /* Volatile pages may be taken back; here they never are, so a later
+     * change to nonvolatile always finds them (XNU vm_object.c,
+     * vm_object_purgable_control). The state of memory that vm_allocate made
+     * is not recorded and reads as nonvolatile.
+     */
+    enum { SET_STATE=0,GET_STATE=1,STATE_MASK=3,DENY=3 };
+    if(task!=mach_task_self_||(control!=SET_STATE&&control!=GET_STATE))return K_NOT_SUPPORTED;
+    int wanted=0,previous=0;
+    if(!copy_memory(&wanted,(uintptr_t)state,sizeof(wanted),0))return K_INVALID_ADDRESS;
+    if(control==SET_STATE&&(wanted&STATE_MASK)==DENY)return K_INVALID_ARGUMENT;
+    struct lock_token token=lock();struct object *found=0;
+    for(int i=0;i<max_used_slot&&!found;i++)if(objects[i].purgeable&&objects[i].size&&
+        objects[i].address<=address&&address<objects[i].address+objects[i].size)found=&objects[i];
+    struct share_region region;
+    if(found)previous=found->purgeable>>1;
+    else if(!share_region_at(address,&region)){unlock(token);return K_INVALID_ADDRESS;}
+    int result=copy_memory(&previous,(uintptr_t)state,sizeof(previous),1)?0:K_INVALID_ADDRESS;
+    if(!result&&found&&control==SET_STATE)found->purgeable=1|(wanted&STATE_MASK)<<1;
     unlock(token);return result;
 }
+#include "self_remap.h"
 __attribute__((visibility("default")))
 int mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask,
                 int flags,uint32_t object,uint64_t offset,int copy,
@@ -2071,4 +2097,43 @@ __attribute__((visibility("default")))
 long sys_mprotect(void *addr,unsigned long len,int prot)
 {
     return xsim_sys_mprotect(addr,(size_t)len,prot);
+}
+__attribute__((visibility("default")))
+int mach_make_memory_entry(uint32_t task,uintptr_t *size,uintptr_t offset,
+                           int permission,uint32_t *handle,uint32_t parent)
+{
+    uint64_t wide=0;uintptr_t narrow=0;
+    if(!copy_memory(&narrow,(uintptr_t)size,sizeof(narrow),0))return K_INVALID_ADDRESS;
+    wide=narrow;
+    int result=mach_make_memory_entry_64(task,&wide,offset,permission,handle,parent);
+    narrow=(uintptr_t)wide;
+    if(!result)copy_memory(&narrow,(uintptr_t)size,sizeof(narrow),1);
+    return result;
+}
+__attribute__((visibility("default")))
+int mach_vm_remap(uint32_t target,uint64_t *address,uint64_t size,uint64_t mask,int flags,
+                  uint32_t source,uint64_t source_address,int copy,
+                  int *current,int *maximum,int inheritance)
+{
+    return xsim_mach_vm_remap(target,address,size,mask,flags,source,source_address,copy,current,maximum,inheritance);
+}
+__attribute__((visibility("default")))
+int mach_vm_inherit(uint32_t task,uint64_t address,uint64_t size,int inheritance)
+{
+    return xsim_mach_vm_inherit(task,address,size,inheritance);
+}
+__attribute__((visibility("default")))
+int vm_inherit(uint32_t task,uintptr_t address,uintptr_t size,int inheritance)
+{
+    return xsim_mach_vm_inherit(task,address,size,inheritance);
+}
+__attribute__((visibility("default")))
+long sys_minherit(void *address,unsigned long size,int inheritance)
+{
+    switch(xsim_mach_vm_inherit(mach_task_self_,(uintptr_t)address,size,inheritance)){
+        case 0:return 0;
+        case K_NOT_SUPPORTED:return -102; /* EOPNOTSUPP */
+        case K_RESOURCE_SHORTAGE:return -12; /* ENOMEM */
+        default:return -22; /* EINVAL */
+    }
 }

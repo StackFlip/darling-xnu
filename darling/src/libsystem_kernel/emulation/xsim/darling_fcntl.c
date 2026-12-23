@@ -20,6 +20,12 @@ long xsim_fcntl(int fd, int cmd, long argument);
 extern long sys_pread_nocancel(int, void *, int, int64_t);
 extern long xsim_dyld_fcntl_original(int, int, long);
 
+#if defined(__aarch64__) || defined(__arm64__)
+#define XSIM_GUEST_PAGE_SHIFT XSIM_PAGE_SHIFT_ARM64
+#else
+#define XSIM_GUEST_PAGE_SHIFT XSIM_PAGE_SHIFT_X86_64
+#endif
+
 #define XSIM_DSERVER_CALLNUM_ADDFILESIGS 0x5853000AU
 
 struct xsim_addfilesigs_req {
@@ -179,16 +185,16 @@ long xsim_fcntl(int fd, int cmd, long argument) {
             return rpc_ret;
         }
         return xsim_register_file_signature(read_from_darling, (void *)(intptr_t)fd,
-                                            (struct xsim_file_signature *)argument);
+                                            (struct xsim_file_signature *)argument, XSIM_GUEST_PAGE_SHIFT);
     }
     if (cmd == 83) {
         return xsim_register_file_signature(read_from_darling, (void *)(intptr_t)fd,
-                                            (struct xsim_file_signature *)argument);
+                                            (struct xsim_file_signature *)argument, XSIM_GUEST_PAGE_SHIFT);
     }
 #else
     if (cmd == 83 || cmd == 97) {
         return xsim_register_file_signature(read_from_darling, (void *)(intptr_t)fd,
-                                            (struct xsim_file_signature *)argument);
+                                            (struct xsim_file_signature *)argument, XSIM_GUEST_PAGE_SHIFT);
     }
 #endif
     darling_fcntl original = xsim_dyld_fcntl_original;

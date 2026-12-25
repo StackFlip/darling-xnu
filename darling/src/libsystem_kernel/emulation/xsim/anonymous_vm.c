@@ -1517,7 +1517,10 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
                 mreq.tid=(int32_t)xsim_fast_tid();
                 mreq.architecture=XSIM_DSERVER_ARCH;
                 mreq.port_name=object;
-                mreq.flags=(uint32_t)flags;
+                /* The request's top byte holds XSIM_MAP_NAMED_FLAG_* options. The
+                 * caller's memory tag (VM_MAKE_TAG) is in the same bits and the
+                 * server has no use for it. */
+                mreq.flags=(uint32_t)flags&~(uint32_t)VM_FLAGS_ALIAS_MASK;
                 mreq.initial_size=size;
                 mreq.offset=offset;
                 mreq.reserved_addr=(uint64_t)rva;
@@ -1576,6 +1579,10 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
                     unlock(token);return 0;
                 }
                 if(mapped_fd>=0)xsim_syscall(SYS_CLOSE,mapped_fd,0,0,0,0,0);
+                /* The server may have noted the reservation as mapped before we
+                 * gave up on its answer. A note that stays behind would keep
+                 * later mappings at these addresses from being freed. */
+                if(rpc_err!=0||mrep.code==0)xsim_untrack_named((uint64_t)rva,reserve_size);
                 xsim_syscall(SYS_MUNMAP,rva,(long)reserve_size,0,0,0,0);
                 if(rpc_err==0&&mrep.code!=0&&mrep.code!=K_NOT_SUPPORTED){
                     obj_clear(slot);

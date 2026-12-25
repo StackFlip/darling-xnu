@@ -1,16 +1,16 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/mremap_encrypted.h>
-#include <darling/emulation/common/simple.h>
+
+#include <sys/errno.h>
 
 /*
  * BSD syscall 489: mremap_encrypted (FairPlay decryption registration).
  *
  * On real iOS/macOS this asks the kernel to set up on-the-fly decryption for an
- * encrypted segment of a Mach-O. Darling-shipped Mach-Os always have cryptid=0
- * (not actually encrypted), and dyld still issues the call. For cryptid=0 it is
- * effectively a no-op so we just return success.
+ * encrypted segment of a Mach-O. dyld also calls it for a load command with
+ * cryptid 0, which means "not encrypted": there is nothing to do then.
  *
- * For cryptid != 0 we have no way to actually decrypt — return success and let
- * the binary's signature/integrity checks catch any real issue.
+ * Anything else needs Apple's decryption module. Without it XNU answers
+ * ENOTSUP, and dyld reports that it cannot load the program.
  */
 long sys_mremap_encrypted(void* addr, unsigned long len, unsigned int cryptid, unsigned int cputype, unsigned int cpusubtype)
 {
@@ -18,8 +18,5 @@ long sys_mremap_encrypted(void* addr, unsigned long len, unsigned int cryptid, u
 	(void)len;
 	(void)cputype;
 	(void)cpusubtype;
-	if (cryptid != 0) {
-		__simple_printf("mremap_encrypted: stub ignoring cryptid=%u\n", cryptid);
-	}
-	return 0;
+	return cryptid == 0 ? 0 : -ENOTSUP;
 }

@@ -30,6 +30,7 @@
 
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/linux_premigration/signal/atomic_rpc.h>
+#include <darlingserver/rpc-supplement.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
 #include "fault_capture.h"
 #include <xsim_rpc_features.h>
@@ -659,6 +660,10 @@ static void handle_rt_signal(int signum)
 
 	sa.sa_sigaction = (linux_sig_handler*)sigrt_handler;
 	sa.sa_mask = (1ull << (SIGNAL_SIGEXC_SUSPEND-1)) | (1ull << (signum-1));
+	if (signum == SIGNAL_SIGEXC_SUSPEND) {
+		// a suspended thread runs no handlers: ordinary signals stay pending until it is resumed
+		sa.sa_mask |= linux_async_mask(0x7fffffff);
+	}
 	sa.sa_flags = LINUX_SA_RESTORER | LINUX_SA_SIGINFO | LINUX_SA_RESTART | LINUX_SA_ONSTACK;
 	sa.sa_restorer = sig_restorer;
 
@@ -761,7 +766,11 @@ void sigrt_handler(int signum, struct linux_siginfo* info, struct linux_ucontext
 	thread_t thread = mach_thread_self();
 	state_to_kernel(ctxt, &tstate, &fstate);
 
-	int ret = dserver_rpc_thread_suspended(&tstate, &fstate);
+	int ret;
+	do {
+		// ends early to let this thread perform a server-to-client call; it stays suspended after that
+		ret = dserver_rpc_thread_suspended(&tstate, &fstate);
+	} while (ret == -DSERVER_RPC_RESTART);
 	if (ret < 0) {
 		__simple_printf("dserver_rpc_thread_suspended failed internally: %d", ret);
 		__simple_abort();

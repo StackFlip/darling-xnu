@@ -32,9 +32,7 @@ extern char* strncpy(char* destination, const char* source, size_t length);
 extern size_t strlcpy(char* destination, const char* source, size_t size);
 
 static sysctl_handler(handle_route);
-static int do_iflist(void* old, unsigned long* oldlen, int modern, unsigned int index);
-
-#define IFC_MAX_BYTES (1024 * 1024)
+static int interface_statistics(const char* name, struct if_data64* stats);
 
 enum {
 	_NET_ROUTE = 17,
@@ -66,7 +64,19 @@ static void fill_sockaddr_in(struct sockaddr_in *sin, uint32_t addr_be32)
 	sin->sin_addr.s_addr = addr_be32;
 }
 
-static int xsim_iflist(int af, void *old, unsigned long *oldlen, int is_iflist2)
+static void fill_sockaddr_in6(struct sockaddr_in6 *sin6, const uint8_t addr[16], uint32_t if_index)
+{
+	xsim_net_memset(sin6, 0, sizeof(*sin6));
+	sin6->sin6_len = (unsigned char)sizeof(*sin6);
+	sin6->sin6_family = AF_INET6;
+	xsim_net_memcpy(&sin6->sin6_addr, addr, 16);
+	if (addr[0] == 0xfe && (addr[1] & 0xc0) == 0x80)
+		sin6->sin6_scope_id = if_index;
+}
+
+// The interfaces (all, or the one with wanted_index) with their addresses of the family af (0: all families).
+// As Linux lists them for IPv4 (SIOCGIFCONF), an interface with IPv6 addresses only is missing.
+static int xsim_iflist(int af, void *old, unsigned long *oldlen, int is_iflist2, uint32_t wanted_index)
 {
 	struct xsim_net_iface ifaces[XSIM_NET_MAX_IFACES];
 	int count = xsim_net_enumerate_ifaces(ifaces, XSIM_NET_MAX_IFACES);
@@ -82,12 +92,19 @@ static int xsim_iflist(int af, void *old, unsigned long *oldlen, int is_iflist2)
 					    : round_up_sizeof_u32(sizeof(struct if_msghdr));
 	unsigned long sa_step = round_up_sizeof_u32(sizeof(struct sockaddr_in));
 
+	unsigned long sa6_step = round_up_sizeof_u32(sizeof(struct sockaddr_in6));
+
 	uint32_t seen_ifidx[XSIM_NET_MAX_IFACES];
 	int n_seen = 0;
+
+	struct xsim_net_v6_addr v6_addrs[XSIM_NET_MAX_V6_ADDRS];
+	int n_v6 = af == 0 || af == AF_INET6 ? xsim_net_read_v6_addrs(NULL, v6_addrs, XSIM_NET_MAX_V6_ADDRS) : 0;
 
 	for (int i = 0; i < count; ++i) {
 		const struct xsim_net_iface *iface = &ifaces[i];
 		int already_seen = 0;
+		if (wanted_index && iface->if_index != wanted_index)
+			continue;
 		for (int s = 0; s < n_seen; ++s) {
 			if (seen_ifidx[s] == iface->if_index) {
 				already_seen = 1;
@@ -112,6 +129,8 @@ static int xsim_iflist(int af, void *old, unsigned long *oldlen, int is_iflist2)
 				xsim_net_memset(old_ptr, 0, ifm_length);
 				if (is_iflist2) {
 					struct if_msghdr2 *ifm2 = (struct if_msghdr2 *)old_ptr;
+					// An interface that ends at this moment has no counters any more.
+					(void)interface_statistics(iface->name, &ifm2->ifm_data);
 					ifm2->ifm_msglen = (unsigned short)ifm_length;
 					ifm2->ifm_version = RTM_VERSION;
 					ifm2->ifm_type = RTM_IFINFO2;
@@ -176,6 +195,32 @@ static int xsim_iflist(int af, void *old, unsigned long *oldlen, int is_iflist2)
 					struct sockaddr_in *broad_addr = (struct sockaddr_in *)(old_ptr + off + sa_step * 2u);
 					fill_sockaddr_in(broad_addr, iface->ipv4_broadaddr_be32);
 				}
+				old_ptr += ifam_length;
+			}
+			total_len += ifam_length;
+		}
+
+		for (int a = 0; !already_seen && a < n_v6; ++a) {
+			if (v6_addrs[a].if_index != iface->if_index)
+				continue;
+			size_t off = round_up_sizeof_u32(sizeof(struct ifa_msghdr));
+			size_t ifam_length = off + sa6_step * 2u;
+
+			if (old && orig_len >= total_len + ifam_length) {
+				struct ifa_msghdr *ifam = (struct ifa_msghdr *)old_ptr;
+				uint8_t mask[16] = {0};
+
+				for (uint32_t bit = 0; bit < v6_addrs[a].prefix_len; ++bit)
+					mask[bit / 8] |= (uint8_t)(0x80 >> (bit % 8));
+				xsim_net_memset(old_ptr, 0, ifam_length);
+				ifam->ifam_msglen = (unsigned short)ifam_length;
+				ifam->ifam_index = (unsigned short)iface->if_index;
+				ifam->ifam_type = RTM_NEWADDR;
+				ifam->ifam_version = RTM_VERSION;
+				ifam->ifam_flags = (int)iface->bsd_flags;
+				ifam->ifam_addrs = RTA_NETMASK | RTA_IFA;
+				fill_sockaddr_in6((struct sockaddr_in6 *)(old_ptr + off), mask, 0);
+				fill_sockaddr_in6((struct sockaddr_in6 *)(old_ptr + off + sa6_step), v6_addrs[a].addr, iface->if_index);
 				old_ptr += ifam_length;
 			}
 			total_len += ifam_length;
@@ -446,168 +491,6 @@ static int do_routes(int family, void* output, unsigned long* length) {
     return status;
 }
 
-static int do_iflist(void* old, unsigned long* oldlen, int modern, unsigned int wanted_index) {
-	// we only do IPv4 addresses for now
-	int tmp_sock;
-	char* buf = NULL;
-	int bytes = 0;
-	unsigned long capacity = *oldlen;
-	struct linux_ifconf lifc = {
-		.lifc_len = 0,
-		.lifc_buf = NULL,
-	};
-	int status = 0;
-	char* old_ptr = old;
-	unsigned long total_len = 0;
-	char primary[16];
-	xsim_net_primary_name(NULL, 0, primary);
-
-	if ((status = tmp_sock = sys_socket(AF_INET, SOCK_DGRAM, 0)) < 0)
-		goto out;
-
-    // Linux first reports the required buffer size; retry if interfaces grow.
-    if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFCONF, &lifc)) < 0) goto out;
-    if (lifc.lifc_len < 0 || lifc.lifc_len > IFC_MAX_BYTES - 2 * (int)sizeof(struct linux_ifreq)) { status = -EOVERFLOW; goto out; }
-    bytes = lifc.lifc_len + 2 * sizeof(struct linux_ifreq);
-    for (;;) {
-        if (bytes <= 0 || bytes > IFC_MAX_BYTES) { status = -EOVERFLOW; goto out; }
-        // Mapped rather than allocated: libsystem_kernel sits below malloc.
-        buf = sys_mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-        if ((unsigned long) buf > -4096ul) { buf = NULL; status = -ENOMEM; goto out; }
-        lifc.lifc_buf = buf; lifc.lifc_len = bytes;
-        if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFCONF, &lifc)) < 0) goto out;
-        if (lifc.lifc_len <= bytes - (int)sizeof(struct linux_ifreq)) break;
-        sys_munmap(buf, bytes); buf = NULL; bytes *= 2;
-    }
-    if (lifc.lifc_len < 0 || lifc.lifc_len % sizeof(struct linux_ifreq)) { status = -EIO; goto out; }
-
-	for (int i = 0; i < lifc.lifc_len; i += sizeof(struct linux_ifreq)) {
-		struct linux_ifreq* curr = &((struct linux_ifreq*) lifc.lifc_req)[i / sizeof(struct linux_ifreq)];
-        struct linux_ifreq index_request = {0};
-        memcpy(index_request.lifr_name, curr->lifr_name, LINUX_IFNAMSIZ);
-        if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFINDEX, &index_request)) < 0) goto out;
-        unsigned int iface_idx = index_request.lifr_ifindex;
-        if (!iface_idx || iface_idx > UINT16_MAX) { status = -EOVERFLOW; goto out; }
-        if (wanted_index && iface_idx != wanted_index) continue;
-		char guest_name[16];
-		xsim_net_guest_name(curr->lifr_name, primary, guest_name);
-		size_t name_len = strnlen(guest_name, sizeof(guest_name));
-		size_t additional_sockaddr_len = name_len + MAC_LENGTH;
-		additional_sockaddr_len = (additional_sockaddr_len <= sizeof(((struct sockaddr_dl*)NULL)->sdl_data)) ? 0 : (additional_sockaddr_len - sizeof(((struct sockaddr_dl*)NULL)->sdl_data));
-        size_t header_length = modern ? sizeof(struct if_msghdr2) : sizeof(struct if_msghdr);
-		size_t ifm_length = header_length + round_up_sizeof_u32(sizeof(struct sockaddr_dl) + additional_sockaddr_len);
-		size_t ifam_length = sizeof(struct ifa_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr)) * 3;
-
-
-		if (old && capacity >= total_len + ifm_length) {
-			struct if_msghdr* ifm = (void*)old_ptr;
-			struct sockaddr_dl* dl = (void*)(old_ptr + header_length);
-			struct linux_ifreq tmp;
-
-			memset(old_ptr, 0, ifm_length);
-
-			ifm->ifm_msglen = ifm_length;
-			ifm->ifm_index = iface_idx;
-			ifm->ifm_type = modern ? RTM_IFINFO2 : RTM_IFINFO;
-			ifm->ifm_version = RTM_VERSION;
-			ifm->ifm_addrs = RTA_IFP;
-
-			dl->sdl_len = sizeof(struct sockaddr_dl) + additional_sockaddr_len;
-			dl->sdl_family = AF_LINK;
-			dl->sdl_index = iface_idx;
-			dl->sdl_type = IFT_OTHER;
-			dl->sdl_nlen = name_len;
-			dl->sdl_alen = MAC_LENGTH;
-			dl->sdl_slen = 0; // ???
-
-			memcpy(dl->sdl_data, guest_name, name_len);
-
-            // Translate Linux interface flags rather than leaving every interface down.
-            memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
-            if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFFLAGS, &tmp)) < 0)
-                goto out;
-            ifm->ifm_flags = if_flags_linux_to_bsd(tmp.lifr_flags);
-
-			// grab the MAC
-			memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
-			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFHWADDR, &tmp)) < 0)
-				goto out;
-            // Linux returns an ARPHRD_* type with the link-layer address.
-            if (tmp.lifr_hwaddr.sa_family == 1) // ARPHRD_ETHER
-                dl->sdl_type = IFT_ETHER;
-            else if (tmp.lifr_hwaddr.sa_family == 772) // ARPHRD_LOOPBACK
-                dl->sdl_type = IFT_LOOP;
-            else if (tmp.lifr_hwaddr.sa_family == 512) // ARPHRD_PPP
-                dl->sdl_type = IFT_PPP;
-			memcpy(LLADDR(dl), tmp.lifr_hwaddr.sa_data, MAC_LENGTH);
-
-            struct linux_ifreq mtu_request = {0};
-            memcpy(mtu_request.lifr_name, curr->lifr_name, LINUX_IFNAMSIZ);
-            if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFMTU, &mtu_request)) < 0) goto out;
-            if (modern) {
-                struct if_msghdr2* info = (void*)old_ptr;
-                if ((status = interface_statistics(curr->lifr_name, &info->ifm_data)) < 0) goto out;
-                info->ifm_data.ifi_type = dl->sdl_type;
-                info->ifm_data.ifi_addrlen = dl->sdl_alen;
-                info->ifm_data.ifi_mtu = mtu_request.lifr_mtu;
-            } else {
-                ifm->ifm_data.ifi_type = dl->sdl_type;
-                ifm->ifm_data.ifi_addrlen = dl->sdl_alen;
-                ifm->ifm_data.ifi_mtu = mtu_request.lifr_mtu;
-            }
-
-			old_ptr += ifm_length;
-		}
-		total_len += ifm_length;
-
-		if (old && capacity >= total_len + ifam_length) {
-			struct ifa_msghdr* ifam = (void*)old_ptr;
-			struct sockaddr* netmask = (void*)(old_ptr + sizeof(struct ifa_msghdr));
-			struct sockaddr* ip_addr = (void*)(old_ptr + sizeof(struct ifa_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr)));
-			struct sockaddr* broad_addr = (void*)(old_ptr + sizeof(struct ifa_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr)) * 2);
-			struct linux_ifreq tmp;
-
-			memset(old_ptr, 0, ifam_length);
-
-			ifam->ifam_msglen = ifam_length;
-			ifam->ifam_index = iface_idx;
-			ifam->ifam_type = RTM_NEWADDR;
-			ifam->ifam_version = RTM_VERSION;
-			ifam->ifam_addrs = RTA_NETMASK | RTA_IFA | RTA_BRD;
-
-			sockaddr_fixup_from_linux((struct sockaddr_fixup*)ip_addr, &curr->lifr_addr, sizeof(struct linux_sockaddr), sizeof(struct linux_sockaddr));
-
-			memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
-
-			// get the netmask
-			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFNETMASK, &tmp)) < 0)
-				goto out;
-			sockaddr_fixup_from_linux((struct sockaddr_fixup*)netmask, &tmp.lifr_netmask, sizeof(struct linux_sockaddr), sizeof(struct linux_sockaddr));
-
-			// get the broadcast address
-			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFBRDADDR, &tmp)) < 0)
-				goto out;
-			sockaddr_fixup_from_linux((struct sockaddr_fixup*)broad_addr, &tmp.lifr_broadaddr, sizeof(struct linux_sockaddr), sizeof(struct linux_sockaddr));
-
-			old_ptr += ifam_length;
-		}
-		total_len += ifam_length;
-	}
-
-	// A size probe succeeds; a short output buffer reports its required length.
-	status = old && capacity < total_len ? -ENOMEM : 0;
-
-out:
-    if (buf)
-        sys_munmap(buf, bytes);
-	if (tmp_sock >= 0) {
-		// ignore errors while closing
-		close_internal(tmp_sock);
-	}
-	*oldlen = total_len;
-	return status;
-};
-
 static sysctl_handler(handle_route) {
 	int status = 0;
 
@@ -630,10 +513,7 @@ static sysctl_handler(handle_route) {
             break;
 		case _NET_RT_IFLIST:
         case _NET_RT_IFLIST2:
-			if (name[5] == 0 && name[3] != AF_INET6)
-				return xsim_iflist(name[3], old, oldlen, name[4] == _NET_RT_IFLIST2);
-			status = do_iflist(old, oldlen, name[4] == _NET_RT_IFLIST2, name[5]);
-			break;
+			return xsim_iflist(name[3], old, oldlen, name[4] == _NET_RT_IFLIST2, (uint32_t)name[5]);
 		default:
 			status = -EINVAL;
 			goto out;

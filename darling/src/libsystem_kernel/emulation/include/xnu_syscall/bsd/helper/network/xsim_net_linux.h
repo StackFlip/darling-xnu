@@ -59,7 +59,13 @@
 #define XSIM_BSD_IFF_SIMPLEX       0x0800
 #define XSIM_BSD_IFF_MULTICAST     0x8000
 
+#define XSIM_LINUX_ARPHRD_ETHER    1
+#define XSIM_LINUX_ARPHRD_PPP      512
+#define XSIM_LINUX_ARPHRD_LOOPBACK 772
+
+#define XSIM_BSD_IFT_OTHER         0x01
 #define XSIM_BSD_IFT_ETHER         0x06
+#define XSIM_BSD_IFT_PPP           0x17
 #define XSIM_BSD_IFT_LOOP          0x18
 
 #define XSIM_BSD_AF_INET           2
@@ -357,8 +363,21 @@ static inline int xsim_net_enumerate_ifaces(struct xsim_net_iface *out, int max_
 		xsim_net_memset(&tmp, 0, sizeof(tmp));
 		xsim_net_strlcpy(tmp.lifr_name, curr->lifr_name, sizeof(tmp.lifr_name));
 		if (LINUX_SYSCALL(__NR_ioctl, sock, XSIM_LINUX_SIOCGIFHWADDR, &tmp) == 0) {
-			xsim_net_memcpy(dst->mac, tmp.lifr_hwaddr.sa_data, 6);
-			dst->has_mac = 1;
+			switch (tmp.lifr_hwaddr.sa_family) {
+				case XSIM_LINUX_ARPHRD_ETHER:
+					xsim_net_memcpy(dst->mac, tmp.lifr_hwaddr.sa_data, 6);
+					dst->has_mac = 1;
+					dst->sdl_type = XSIM_BSD_IFT_ETHER;
+					break;
+				case XSIM_LINUX_ARPHRD_LOOPBACK:
+					dst->sdl_type = XSIM_BSD_IFT_LOOP;
+					break;
+				case XSIM_LINUX_ARPHRD_PPP:
+					dst->sdl_type = XSIM_BSD_IFT_PPP;
+					break;
+				default:
+					dst->sdl_type = XSIM_BSD_IFT_OTHER;
+			}
 		}
 
 		xsim_net_memset(&tmp, 0, sizeof(tmp));
@@ -794,6 +813,74 @@ static inline int xsim_net_read_v6_routes(
 	close_internal((int)fd);
 
 	return xsim_net_parse_v6_routes_buf(buf, total, ifaces, iface_count, out, max_routes);
+}
+
+#define XSIM_NET_MAX_V6_ADDRS 64
+
+struct xsim_net_v6_addr {
+	uint32_t if_index;
+	uint32_t prefix_len;
+	uint8_t addr[16];
+};
+
+/* Lines of /proc/net/if_inet6: address, interface index, prefix length, scope and flags in hexadecimal, then the name. */
+static inline int xsim_net_parse_v6_addrs_buf(
+	const char *buf, size_t len, struct xsim_net_v6_addr *out, int max_addrs)
+{
+	int count = 0;
+	size_t pos = 0;
+
+	while (pos < len && count < max_addrs) {
+		const char *tok[3];
+		size_t tok_len[3];
+		int ntok = 0;
+		while (pos < len && buf[pos] != '\n') {
+			size_t s = pos;
+			while (pos < len && buf[pos] != ' ' && buf[pos] != '\n')
+				++pos;
+			if (pos > s && ntok < 3) {
+				tok[ntok] = buf + s;
+				tok_len[ntok] = pos - s;
+				++ntok;
+			}
+			while (pos < len && buf[pos] == ' ')
+				++pos;
+		}
+		if (pos == len)
+			break; /* the last line was cut off */
+		++pos;
+
+		struct xsim_net_v6_addr a;
+		if (ntok < 3 || xsim_net_parse_hex_bytes(tok[0], tok_len[0], a.addr, 16) != 0 ||
+		    xsim_net_parse_hex_u32(tok[1], tok_len[1], &a.if_index) != 0 ||
+		    xsim_net_parse_hex_u32(tok[2], tok_len[2], &a.prefix_len) != 0 || a.prefix_len > 128)
+			continue;
+		out[count++] = a;
+	}
+	return count;
+}
+
+/* The IPv6 addresses of all interfaces; none if Linux runs without IPv6. */
+static inline int xsim_net_read_v6_addrs(
+	const char *proc_if_inet6_path, struct xsim_net_v6_addr *out, int max_addrs)
+{
+	const char *path = proc_if_inet6_path ? proc_if_inet6_path : "/proc/net/if_inet6";
+	long fd = LINUX_SYSCALL(__NR_openat, XSIM_LINUX_AT_FDCWD, path,
+		XSIM_LINUX_O_RDONLY | XSIM_LINUX_O_CLOEXEC, 0);
+	if (fd < 0)
+		return 0;
+
+	char buf[4096];
+	size_t total = 0;
+	while (total < sizeof(buf)) {
+		long n = LINUX_SYSCALL(__NR_read, (int)fd, buf + total, sizeof(buf) - total);
+		if (n <= 0)
+			break;
+		total += (size_t)n;
+	}
+	close_internal((int)fd);
+
+	return xsim_net_parse_v6_addrs_buf(buf, total, out, max_addrs);
 }
 
 /* Whether an interface has a usable default route for IPv6. Linux also lists "unreachable" default routes: they do not count. */

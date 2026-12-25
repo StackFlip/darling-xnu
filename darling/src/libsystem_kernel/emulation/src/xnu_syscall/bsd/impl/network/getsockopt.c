@@ -10,6 +10,7 @@
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/ioctl/termios.h>
 #include <darling/emulation/conversion/network/getsockopt.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
@@ -79,6 +80,30 @@ static int local_peer(int fd, int optname, void* optval, int* optlen)
 	return 0;
 }
 
+// The bytes that wait to be read (all of a stream, or the first datagram) or to be sent. Linux answers both through
+// ioctl(), which also takes other kinds of files and refuses a listening TCP socket.
+static int bytes_waiting(int fd, int optname, void* optval, int* optlen)
+{
+	int count = 0, type = 0, ret;
+
+	ret = host_getsockopt(fd, LINUX_SO_TYPE, &type, sizeof(type));
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+	if (!optval || !optlen)
+		return -EFAULT;
+	if (*optlen < 0)
+		return -EINVAL;
+	ret = LINUX_SYSCALL(__NR_ioctl, fd, optname == BSD_SO_NREAD ? LINUX_FIONREAD : LINUX_TIOCOUTQ, &count);
+	if (ret == -LINUX_EINVAL)
+		count = 0;
+	else if (ret < 0)
+		return errno_linux_to_bsd(ret);
+	if (*optlen > (int)sizeof(count))
+		*optlen = sizeof(count);
+	memcpy(optval, &count, *optlen);
+	return 0;
+}
+
 long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 {
 	int ret, linux_level, linux_optname;
@@ -108,6 +133,9 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 		memcpy(optval, &value, *optlen);
 		return 0;
 	}
+
+	if (level == BSD_SOL_SOCKET && (optname == BSD_SO_NREAD || optname == BSD_SO_NWRITE))
+		return bytes_waiting(fd, optname, optval, optlen);
 
 	// bind() made this IPv6 socket IPv6-only underneath, after an IPv4 bind took the port
 	// (see bind.c). Darwin still answers IPV6_V6ONLY = 0, so do we.

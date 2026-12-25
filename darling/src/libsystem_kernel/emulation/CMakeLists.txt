@@ -255,6 +255,7 @@ set(xnu_syscall_bsd_sources
 	src/xnu_syscall/bsd/impl/process/execve_classic.c
 	src/xnu_syscall/bsd/impl/process/fork.c
 	src/xnu_syscall/bsd/impl/process/getpriority.c
+	src/xnu_syscall/bsd/impl/process/pid_suspend.c
 	src/xnu_syscall/bsd/impl/process/posix_spawn.c
 	src/xnu_syscall/bsd/impl/process/process_policy.c
 	src/xnu_syscall/bsd/impl/process/setpriority.c

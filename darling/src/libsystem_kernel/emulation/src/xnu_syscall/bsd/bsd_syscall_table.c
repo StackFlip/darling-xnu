@@ -193,6 +193,7 @@ static long sys_memorystatus_available_memory(void)
 #include <darling/emulation/xnu_syscall/bsd/impl/process/posix_spawn.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/setpriority.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/task_inspect_for_pid.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/process/pid_suspend.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/task_read_for_pid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/vfork.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/process/wait4.h>
@@ -778,6 +779,8 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[431] = sys_fileport_makefd,
 #endif
 	[432] = sys_audit_session_port,
+	[433] = sys_pid_suspend,
+	[434] = sys_pid_resume,
 	[440] = sys_memorystatus_control,
 	[441] = sys_guarded_open_np,
 	[442] = sys_guarded_close_np,

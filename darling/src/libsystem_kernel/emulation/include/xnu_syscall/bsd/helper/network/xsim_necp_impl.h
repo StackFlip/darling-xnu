@@ -402,6 +402,16 @@ static inline int xsim_necp_is_loopback_v6(const uint8_t addr[16])
 	return addr[15] == 1;
 }
 
+static inline int xsim_necp_iface_routes_v6(
+	const struct xsim_net_iface *ifaces, int n_if, const struct xsim_net_iface *iface)
+{
+	if (iface->bsd_flags & XSIM_BSD_IFF_LOOPBACK)
+		return 0;
+	struct xsim_net_v6_route routes[XSIM_NET_MAX_V6_ROUTES];
+	int n_rt = xsim_net_read_v6_routes(NULL, ifaces, n_if, routes, XSIM_NET_MAX_V6_ROUTES);
+	return xsim_net_has_default_v6_route(routes, n_rt, iface->if_index);
+}
+
 static inline void xsim_necp_evaluate_client_result(
 	struct xsim_necp_client_slot *c, const char *proc_route_path)
 {
@@ -509,6 +519,8 @@ static inline void xsim_necp_evaluate_client_result(
 		flags |= XSIM_NECP_RESULT_FLAG_SATISFIED | XSIM_NECP_RESULT_FLAG_FLOW_VIABLE;
 		if (chosen->has_ipv4)
 			flags |= XSIM_NECP_RESULT_FLAG_HAS_IPV4;
+		if (xsim_necp_iface_routes_v6(ifaces, n_if, chosen))
+			flags |= XSIM_NECP_RESULT_FLAG_HAS_IPV6;
 		if (chosen->bsd_flags & XSIM_BSD_IFF_LOOPBACK) {
 			flags |= XSIM_NECP_RESULT_FLAG_IS_LOCAL | XSIM_NECP_RESULT_FLAG_IS_DIRECT;
 		} else if (have_route && (chosen_route.flags & XSIM_RTF_GATEWAY) && chosen_route.gateway_be32 != 0) {
@@ -1022,6 +1034,8 @@ static inline long xsim_necp_client_action_with_routes(
 			details.flags |= XSIM_NECP_IF_FLAG_SUPPORTS_MULTICAST;
 		if (routable_v4)
 			details.flags |= XSIM_NECP_IF_FLAG_IPV4_ROUTABLE;
+		if (xsim_necp_iface_routes_v6(ifaces, n_if, iface))
+			details.flags |= XSIM_NECP_IF_FLAG_IPV6_ROUTABLE;
 		details.mtu = iface->mtu;
 
 		size_t clear_len = buffer_size < sizeof(details) ? buffer_size : sizeof(details);

@@ -69,6 +69,9 @@
 #define XSIM_RTF_GATEWAY           0x0002
 #define XSIM_RTF_HOST              0x0004
 #define XSIM_RTF_STATIC            0x0800
+#define XSIM_LINUX_RTF_REJECT      0x00000200u
+#define XSIM_LINUX_RTF_V6_REJECT   0x00200000u
+#define XSIM_NET_MAX_V6_ROUTES 64
 
 struct xsim_linux_sockaddr {
 	unsigned short sa_family;
@@ -658,6 +661,152 @@ static inline int xsim_net_lookup_v4_route(
 		}
 	}
 	return found;
+}
+
+struct xsim_net_v6_route {
+	char iface[16];
+	uint32_t if_index;
+	uint8_t dest[16];
+	uint8_t gw[16];
+	uint8_t has_gw;
+	uint32_t prefix_len;
+	uint32_t flags;
+	uint32_t metric;
+};
+
+static inline int xsim_net_hex_val(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return 10 + (c - 'a');
+	if (c >= 'A' && c <= 'F')
+		return 10 + (c - 'A');
+	return -1;
+}
+
+static inline int xsim_net_parse_hex_bytes(const char *s, size_t nchars, uint8_t *out, size_t nbytes)
+{
+	if (nchars != nbytes * 2)
+		return -1;
+	for (size_t i = 0; i < nbytes; ++i) {
+		int hi = xsim_net_hex_val(s[i * 2]);
+		int lo = xsim_net_hex_val(s[i * 2 + 1]);
+		if (hi < 0 || lo < 0)
+			return -1;
+		out[i] = (uint8_t)((hi << 4) | lo);
+	}
+	return 0;
+}
+
+static inline int xsim_net_is_nonzero_v6(const uint8_t addr[16])
+{
+	for (int i = 0; i < 16; ++i) {
+		if (addr[i] != 0)
+			return 1;
+	}
+	return 0;
+}
+
+static inline int xsim_net_parse_v6_routes_buf(
+	const char *buf, size_t len,
+	const struct xsim_net_iface *ifaces, int iface_count,
+	struct xsim_net_v6_route *out, int max_routes)
+{
+	int count = 0;
+	size_t pos = 0;
+
+	while (pos < len && count < max_routes) {
+		size_t line_start = pos;
+		while (pos < len && buf[pos] != '\n')
+			++pos;
+		size_t line_end = pos;
+		if (pos < len && buf[pos] == '\n')
+			++pos;
+
+		const char *tok[10];
+		size_t tok_len[10];
+		int ntok = 0;
+		size_t p = line_start;
+		while (p < line_end && ntok < 10) {
+			while (p < line_end && (buf[p] == ' ' || buf[p] == '\t' || buf[p] == '\r'))
+				++p;
+			if (p >= line_end)
+				break;
+			size_t s = p;
+			while (p < line_end && buf[p] != ' ' && buf[p] != '\t' && buf[p] != '\r')
+				++p;
+			tok[ntok] = buf + s;
+			tok_len[ntok] = p - s;
+			++ntok;
+		}
+		if (ntok < 10)
+			continue;
+
+		struct xsim_net_v6_route r;
+		xsim_net_memset(&r, 0, sizeof(r));
+		if (xsim_net_parse_hex_bytes(tok[0], tok_len[0], r.dest, 16) != 0)
+			continue;
+		if (xsim_net_parse_hex_u32(tok[1], tok_len[1], &r.prefix_len) != 0 || r.prefix_len > 128)
+			continue;
+		if (xsim_net_parse_hex_bytes(tok[4], tok_len[4], r.gw, 16) != 0)
+			continue;
+		if (xsim_net_parse_hex_u32(tok[5], tok_len[5], &r.metric) != 0)
+			continue;
+		if (xsim_net_parse_hex_u32(tok[8], tok_len[8], &r.flags) != 0)
+			continue;
+
+		size_t ncopy = tok_len[9];
+		if (ncopy >= sizeof(r.iface))
+			ncopy = sizeof(r.iface) - 1;
+		xsim_net_memcpy(r.iface, tok[9], ncopy);
+		r.iface[ncopy] = '\0';
+
+		r.has_gw = xsim_net_is_nonzero_v6(r.gw) ? 1 : 0;
+		const struct xsim_net_iface *iface = xsim_net_find_iface_by_name(ifaces, iface_count, r.iface);
+		if (!iface)
+			continue;
+		r.if_index = iface->if_index;
+		out[count++] = r;
+	}
+	return count;
+}
+
+static inline int xsim_net_read_v6_routes(
+	const char *proc_ipv6_route_path,
+	const struct xsim_net_iface *ifaces, int iface_count,
+	struct xsim_net_v6_route *out, int max_routes)
+{
+	const char *path = proc_ipv6_route_path ? proc_ipv6_route_path : "/proc/net/ipv6_route";
+	long fd = LINUX_SYSCALL(__NR_openat, XSIM_LINUX_AT_FDCWD, path,
+		XSIM_LINUX_O_RDONLY | XSIM_LINUX_O_CLOEXEC, 0);
+	if (fd < 0)
+		return 0;
+
+	char buf[8192];
+	size_t total = 0;
+	while (total < sizeof(buf)) {
+		long n = LINUX_SYSCALL(__NR_read, (int)fd, buf + total, sizeof(buf) - total);
+		if (n <= 0)
+			break;
+		total += (size_t)n;
+	}
+	close_internal((int)fd);
+
+	return xsim_net_parse_v6_routes_buf(buf, total, ifaces, iface_count, out, max_routes);
+}
+
+/* Whether an interface has a usable default route for IPv6. Linux also lists "unreachable" default routes: they do not count. */
+static inline int xsim_net_has_default_v6_route(
+	const struct xsim_net_v6_route *routes, int route_count, uint32_t if_index)
+{
+	for (int i = 0; i < route_count; ++i) {
+		const struct xsim_net_v6_route *r = &routes[i];
+		if (r->if_index == if_index && r->prefix_len == 0 && (r->flags & XSIM_RTF_UP) &&
+		    !(r->flags & (XSIM_LINUX_RTF_REJECT | XSIM_LINUX_RTF_V6_REJECT)))
+			return 1;
+	}
+	return 0;
 }
 
 /* XSIM_NET_LINUX_END */

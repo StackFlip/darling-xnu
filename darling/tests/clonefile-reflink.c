@@ -1,7 +1,5 @@
-// clonefileat()/fclonefileat() contract. A clone made on a reflink-capable filesystem must be a
-// distinct file with the source's contents, mode and times; ENOSYS and a plain-data copy are not
-// allowed. A filesystem that cannot reflink reports ENOTSUP, and then that part is skipped (the other
-// checks do not need a reflink and always run).
+// clonefileat()/fclonefileat() contract. A clone must be a distinct file with the source's contents, mode, times
+// and extended attributes, on every filesystem of Linux: one that cannot share the data gets a copy.
 // The checks follow what clonefile(2) does on macOS 26.7.3 and 10.14.4 (black-box observation).
 #include <errno.h>
 #include <fcntl.h>
@@ -12,6 +10,7 @@
 #include <sys/clonefile.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 static int g_failures = 0;
@@ -78,14 +77,9 @@ static void check_reflink(void)
 	write_file("src", "reflink payload\n", 0640);
 	CHECK(utimes(path("src"), times) == 0);
 
-	if (try_clone("src", "clone", 0) != 0)
-	{
-		CHECK(errno == ENOTSUP);
-		// A failed clone leaves nothing behind.
-		CHECK(lstat(path("clone"), &(struct stat){ 0 }) != 0);
-		printf("SKIP: host filesystem does not support reflink\n");
+	CHECK(try_clone("src", "clone", 0) == 0);
+	if (g_failures)
 		return;
-	}
 	check_clone_matches("src", "clone");
 
 	srcFd = open(path("src"), O_RDONLY);
@@ -107,9 +101,62 @@ static void check_reflink(void)
 		CHECK(stat(path("readonly"), &st) == 0 && (st.st_mode & 07777) == 0444);
 	}
 	CHECK(try_clone("src", "noowner", CLONE_NOOWNERCOPY) == 0);
+
+	// The set-user-ID bit is not cloned.
+	CHECK(chmod(path("src"), 04750) == 0);
+	CHECK(try_clone("src", "setuid", 0) == 0);
+	{
+		struct stat st;
+		CHECK(stat(path("setuid"), &st) == 0 && (st.st_mode & 07777) == 0750);
+	}
 }
 
-// These results do not depend on the filesystem being able to reflink.
+// More data than one buffer, an open source in the middle of reading, and attributes small and large.
+static void check_contents(void)
+{
+	static char data[3 * 1024 * 1024 + 123], copy[sizeof(data)], value[700 * 1024], got[sizeof(value)];
+	int fd = open(path("big"), O_CREAT | O_RDWR, 0600), clone, has_attributes;
+
+	for (size_t i = 0; i < sizeof(data); i++)
+		data[i] = (char)(i * 31 + i / 4096);
+	memset(value, 'v', sizeof(value));
+	CHECK(write(fd, data, sizeof(data)) == (ssize_t)sizeof(data));
+	has_attributes = fsetxattr(fd, "dev.test.small", "abc", 3, 0, 0) == 0;
+	if (has_attributes)
+	{
+		CHECK(fsetxattr(fd, "dev.test.empty", "", 0, 0, 0) == 0);
+		// Whether a big value can be stored depends on the filesystem of Linux.
+		if (fsetxattr(fd, XATTR_RESOURCEFORK_NAME, value, sizeof(value), 0, 0) == 0)
+			printf("NOTE: with a big resource fork\n");
+	}
+	else
+		printf("NOTE: no extended attributes here\n");
+	CHECK(lseek(fd, 1000, SEEK_SET) == 1000);
+	CHECK(fclonefileat(fd, AT_FDCWD, path("bigclone"), 0) == 0);
+	CHECK(lseek(fd, 0, SEEK_CUR) == 1000);
+	clone = open(path("bigclone"), O_RDWR);
+	CHECK(clone >= 0 && read(clone, copy, sizeof(copy)) == (ssize_t)sizeof(copy) && memcmp(data, copy, sizeof(copy)) == 0);
+	if (has_attributes)
+	{
+		CHECK(fgetxattr(clone, "dev.test.small", got, sizeof(got), 0, 0) == 3 && memcmp(got, "abc", 3) == 0);
+		CHECK(fgetxattr(clone, "dev.test.empty", got, sizeof(got), 0, 0) == 0);
+		CHECK(flistxattr(fd, NULL, 0, 0) == flistxattr(clone, NULL, 0, 0));
+		CHECK(fgetxattr(fd, XATTR_RESOURCEFORK_NAME, NULL, 0, 0, 0) == fgetxattr(clone, XATTR_RESOURCEFORK_NAME, NULL, 0, 0, 0));
+	}
+	// A write to the clone stays there.
+	CHECK(pwrite(clone, "X", 1, 0) == 1 && pread(fd, copy, 1, 0) == 1 && copy[0] == data[0]);
+	close(fd);
+	close(clone);
+
+	fd = open(path("nothing"), O_CREAT | O_RDWR, 0600);
+	CHECK(fclonefileat(fd, AT_FDCWD, path("nothingclone"), 0) == 0);
+	close(fd);
+	{
+		struct stat st;
+		CHECK(stat(path("nothingclone"), &st) == 0 && st.st_size == 0);
+	}
+}
+
 static void check_errors(void)
 {
 	int srcFd, dirFd;
@@ -195,7 +242,7 @@ static int remove_entry(const char* entry, const struct stat* st, int type, stru
 	return remove(entry);
 }
 
-// An optional first argument is the directory to test in, to pick the filesystem (for example one without reflink).
+// An optional first argument is the directory to test in, to pick the filesystem.
 int main(int argc, char** argv)
 {
 	if (argc > 1 && (strlen(argv[1]) > 300 || snprintf(g_dir, sizeof(g_dir), "%s/clonefile-reflink-XXXXXX", argv[1]) >= (int) sizeof(g_dir)))
@@ -212,6 +259,8 @@ int main(int argc, char** argv)
 	check_errors();
 	check_symlinks();
 	check_reflink();
+	if (!g_failures)
+		check_contents();
 
 	if (nftw(g_dir, remove_entry, 16, FTW_DEPTH | FTW_PHYS) != 0)
 		CHECK(!"cleanup");

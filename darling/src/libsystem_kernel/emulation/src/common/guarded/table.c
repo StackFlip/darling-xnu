@@ -1,4 +1,5 @@
 #include <darling/emulation/common/guarded/table.h>
+#include <darling/emulation/common/internal_fd.h>
 
 #include <libsimple/lock.h>
 #include <stddef.h>
@@ -7,6 +8,11 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 
 #define MAX_GUARD_COUNT 1024
+
+// The numbers that darling_internal_fd() gave out: a bit each. A process can have hundreds of them (one or more for
+// each dispatch source), too many for the table below. Numbers from here on are not remembered.
+#define INTERNAL_FD_COUNT 65536
+#define INTERNAL_FD_WORD_BITS (8 * sizeof(unsigned long))
 
 #define GUARD_ENTRY_EMPTY_FD (-1)
 #define GUARD_ENTRY_DELETED_FD (-2)
@@ -214,5 +220,35 @@ void guard_table_postfork_child(void) {
 			entry->flags = guard_flag_none;
 		}
 	}
+#endif
+}
+
+// dyld has its own copy of all this, which the program's close() does not consult.
+#ifndef VARIANT_DYLD
+static unsigned long internal_fds[INTERNAL_FD_COUNT / INTERNAL_FD_WORD_BITS];
+#endif
+
+void darling_internal_fd_add(int fd) {
+#ifndef VARIANT_DYLD
+	if (fd >= 0 && fd < INTERNAL_FD_COUNT) {
+		__atomic_fetch_or(&internal_fds[fd / INTERNAL_FD_WORD_BITS], 1UL << (fd % INTERNAL_FD_WORD_BITS), __ATOMIC_RELAXED);
+	}
+#endif
+}
+
+void darling_internal_fd_remove(int fd) {
+#ifndef VARIANT_DYLD
+	if (darling_internal_fd_check(fd)) {
+		__atomic_fetch_and(&internal_fds[fd / INTERNAL_FD_WORD_BITS], ~(1UL << (fd % INTERNAL_FD_WORD_BITS)), __ATOMIC_RELAXED);
+	}
+#endif
+}
+
+int darling_internal_fd_check(int fd) {
+#ifdef VARIANT_DYLD
+	return 0;
+#else
+	return fd >= 0 && fd < INTERNAL_FD_COUNT
+		&& (__atomic_load_n(&internal_fds[fd / INTERNAL_FD_WORD_BITS], __ATOMIC_RELAXED) >> (fd % INTERNAL_FD_WORD_BITS) & 1);
 #endif
 }

@@ -6,15 +6,18 @@
 //            without an inotify instance, and one chmod() by another process reaches all of them.
 //  repeated: 20 changes, each reported.
 //  late:     a source made after a change does not report that change, but does the next.
+//  once:     50 sources, each followed at once by a change: none reports its change twice.
 //  write:    writing data does not report another flag.
 //  other:    another file's change is not reported.
 //  truncate: ftruncate() to a smaller size is reported.
 //  cancel:   a cancelled source is quiet, and the others go on.
+//  busy:     a change made while the handler runs is reported afterwards, for this kind of source and for one
+//            that also wants NOTE_WRITE.
 //  wider:    a source that also wants NOTE_WRITE and NOTE_DELETE gets those.
 //  replaced: the file is removed, and the one made at the same path afterwards is watched.
 //  kqueue:   a kqueue of the program reports a change at once, to a kevent() that does not wait.
 //  numbers:  a timer and a process source take none of the program's descriptor numbers.
-//  close:    dispatch goes on after the program closed the descriptors 3 to 255: a timer and the end of a child
+//  close:    dispatch goes on after the program closed every descriptor number up to its limit: a timer and the end of a child
 //            are still reported.
 #include <dirent.h>
 #include <dispatch/dispatch.h>
@@ -30,6 +33,7 @@
 #include <unistd.h>
 
 #define SOURCES 64
+#define ONCE 50
 #define PROCESSES 8
 #define WAIT_MS 3000
 #define QUIET_MS 150
@@ -37,10 +41,13 @@
 struct watch {
 	dispatch_source_t source;
 	atomic_int events, flags;
-	int fd;
+	int fd, busy_ms;
 };
 
 static int failures;
+
+static int reaches(struct watch *watch, int events, int wait_ms);
+static int quiet(struct watch *watch, int events);
 
 static void check(int ok, const char *name, const char *what)
 {
@@ -55,15 +62,32 @@ static void on_event(void *context)
 
 	atomic_fetch_or(&watch->flags, (int)dispatch_source_get_data(watch->source));
 	atomic_fetch_add(&watch->events, 1);
+	usleep(watch->busy_ms * 1000);
 }
 
-static void start(struct watch *watch, const char *path, unsigned long mask)
+// Whether a change that comes while the handler runs is reported afterwards, once.
+static int keeps_change(struct watch *watch, int fd)
 {
-	static dispatch_queue_t queue;
+	int before = atomic_load(&watch->events), kept;
 
+	watch->busy_ms = 50;
+	fchmod(fd, 0600);
+	kept = reaches(watch, before + 1, WAIT_MS);
+	usleep(10000);
+	fchmod(fd, 0640);
+	kept &= reaches(watch, before + 2, WAIT_MS) && quiet(watch, before + 2);
+	watch->busy_ms = 0;
+	return kept;
+}
+
+static dispatch_queue_t queue;
+
+static void start_now(struct watch *watch, const char *path, unsigned long mask)
+{
 	if (queue == NULL)
 		queue = dispatch_queue_create("attribute-watch", NULL);
 	watch->fd = open(path, O_EVTONLY);
+	watch->busy_ms = 0;
 	atomic_store(&watch->events, 0);
 	atomic_store(&watch->flags, 0);
 	watch->source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)watch->fd, mask, queue);
@@ -71,7 +95,12 @@ static void start(struct watch *watch, const char *path, unsigned long mask)
 	dispatch_source_set_event_handler_f(watch->source, on_event);
 	dispatch_resume(watch->source);
 	dispatch_sync(queue, ^{}); // Resuming registers the source on its queue,
-	usleep(20000);             // or on the manager's.
+}
+
+static void start(struct watch *watch, const char *path, unsigned long mask)
+{
+	start_now(watch, path, mask);
+	usleep(20000); // or on the manager's.
 }
 
 static int reaches(struct watch *watch, int events, int wait_ms)
@@ -152,14 +181,14 @@ static int timer_fires(dispatch_queue_t queue)
 
 int main(int argc, char **argv)
 {
-	static struct watch many[SOURCES];
+	static struct watch many[SOURCES], soon[ONCE];
 	char path[] = "/tmp/attribute-watch.XXXXXX", other_path[] = "/tmp/attribute-watch.XXXXXX";
 	struct watch one, late, wide;
-	int fd, other, ready[2], heard = 0, reported = 0, instances, kq, before, fires;
+	int fd, other, ready[2], heard = 0, reported = 0, instances, kq, before, fires, twice = 0;
 	pid_t children[PROCESSES];
 	struct timespec now = {0, 0};
 	struct kevent event;
-	dispatch_queue_t queue = dispatch_queue_create("numbers", NULL);
+	dispatch_queue_t numbers = dispatch_queue_create("numbers", NULL);
 	dispatch_semaphore_t ended = dispatch_semaphore_create(0);
 	dispatch_source_t end;
 	pid_t child;
@@ -180,10 +209,10 @@ int main(int argc, char **argv)
 		_exit(0);
 	}
 	before = open_numbers();
-	end = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)child, DISPATCH_PROC_EXIT, queue);
+	end = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)child, DISPATCH_PROC_EXIT, numbers);
 	dispatch_source_set_event_handler(end, ^{ dispatch_semaphore_signal(ended); });
 	dispatch_resume(end);
-	fires = timer_fires(queue);
+	fires = timer_fires(numbers);
 	check(fires && open_numbers() == before, "numbers", "a timer and a process source take no descriptor number");
 
 	for (int i = 0; i < PROCESSES; i++) {
@@ -232,6 +261,15 @@ int main(int argc, char **argv)
 	fchmod(fd, 0600);
 	check(reaches(&late, 1, WAIT_MS) && reaches(&one, 21, WAIT_MS), "late", "the next change is reported");
 
+	for (int i = 0; i < ONCE; i++) {
+		start_now(&soon[i], path, DISPATCH_VNODE_ATTRIB);
+		fchmod(fd, i % 2 ? 0640 : 0600);
+		usleep(20000);
+		twice += atomic_load(&soon[i].events) > 1;
+		dispatch_source_cancel(soon[i].source);
+	}
+	check(twice == 0, "once", "a change right after the start is not reported twice");
+
 	if (write(fd, "more", 4) != 4)
 		perror("write");
 	usleep(QUIET_MS * 1000);
@@ -252,6 +290,9 @@ int main(int argc, char **argv)
 	check(reaches(&one, before + 1, WAIT_MS), "cancel", "another source goes on");
 
 	start(&wide, path, DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DELETE);
+	check(keeps_change(&one, fd), "busy", "a change during the handler is kept");
+	check(keeps_change(&wide, fd), "busy", "also with more events");
+	atomic_store(&wide.events, 0);
 	if (write(fd, "x", 1) != 1)
 		perror("write");
 	check(reaches(&wide, 1, WAIT_MS) && (atomic_load(&wide.flags) & NOTE_WRITE), "wider", "a write is reported");
@@ -284,9 +325,9 @@ int main(int argc, char **argv)
 	dispatch_source_cancel(one.source);
 	dispatch_source_cancel(wide.source);
 	usleep(100000);
-	for (int i = 3; i < 256; i++)
+	for (int i = 3; i < getdtablesize(); i++)
 		close(i);
-	check(timer_fires(queue), "close", "a timer of dispatch still fires");
+	check(timer_fires(numbers), "close", "a timer of dispatch still fires");
 	kill(child, SIGKILL);
 	check(dispatch_semaphore_wait(ended, dispatch_time(DISPATCH_TIME_NOW, WAIT_MS * (int64_t)NSEC_PER_MSEC)) == 0,
 		"close", "the end of a child is still reported");

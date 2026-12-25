@@ -19,6 +19,7 @@
 
 static int kqueue_fd = -1;
 static int guarded_fd = -1;
+static int internal_fd = -1;
 static int dropped_fd = -1;
 static bool dropped_while_open;
 
@@ -47,6 +48,8 @@ void xsim_necp_on_close(int fd) { (void)fd; }
 void xsim_sockopt_on_close(int fd) { (void)fd; }
 
 int guard_table_check(int fd, guard_flags_t flags) { return fd == guarded_fd && flags == guard_flag_prevent_close; }
+int darling_internal_fd_check(int fd) { return fd == internal_fd; }
+void darling_internal_fd_remove(int fd) { if (fd == internal_fd) internal_fd = -1; }
 void __simple_kprintf(const char* format, ...) { (void)format; }
 void bpf_device_close(int fd) { (void)fd; }
 void nosigpipe_close(int fd) { (void)fd; }
@@ -82,11 +85,22 @@ static int check_guarded(void)
 	return !ok;
 }
 
+static int check_internal(void)
+{
+	int fd = internal_fd = dup(0);
+	long result = sys_close_nocancel(fd);
+	int ok = result == -9 /* Darwin's EBADF */ && dropped_fd == -1 && fcntl(fd, F_GETFD) >= 0;
+	ok &= close_internal(fd) == 0 && internal_fd == -1 && fcntl(fd, F_GETFD) < 0;
+	printf("%s descriptor of Darling's own: result %ld, dropped fd %d\n", ok ? "PASS" : "FAIL", result, dropped_fd);
+	return !ok;
+}
+
 int main(void)
 {
 	int failures = check("ordinary descriptor", dup(0));
 	kqueue_fd = dup(0);
 	failures += check("kqueue descriptor", kqueue_fd);
 	failures += check_guarded();
+	failures += check_internal();
 	return failures != 0;
 }

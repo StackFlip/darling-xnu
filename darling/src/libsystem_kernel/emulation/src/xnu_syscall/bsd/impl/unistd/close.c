@@ -11,6 +11,7 @@ extern void xsim_workqueue_closed_fd(int);
 #include <darling/emulation/other/mach/lkm.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/common/guarded/table.h>
+#include <darling/emulation/common/internal_fd.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
 #include <darling/emulation/conversion/network/getsockopt.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/socket.h>
@@ -76,6 +77,10 @@ long sys_close_nocancel(int fd)
 		return 0;
 	}
 
+	// what backs a kqueue or libdispatch is no descriptor on macOS: a program that closes every number leaves it alone
+	if (darling_internal_fd_check(fd))
+		return -EBADF;
+
 	if (xsim_fdguard_has_attr(fd, XSIM_GUARD_CLOSE))
 		return -EPERM;
 
@@ -88,6 +93,7 @@ long __attribute__((visibility("default"))) close_internal(int fd)
 	int ret;
 
 	nosigpipe_close(fd);
+	darling_internal_fd_remove(fd); // before the number can be given out again
 
 	ret = LINUX_SYSCALL1(__NR_close, fd);
 	if (ret < 0)

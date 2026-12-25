@@ -17,9 +17,15 @@ Runs in a container without a simulator:
 
 | Case | Without the change | With the change |
 |---|---|---|
-| `shared`: other processes without an inotify instance | FAIL | PASS (four runs) |
-| `shared`: this process without an inotify instance | FAIL | PASS (four runs) |
+| `shared`: other processes without an inotify instance | FAIL | PASS (16 runs) |
+| `shared`: this process without an inotify instance | FAIL | PASS (16 runs) |
 | `numbers` | FAIL | PASS |
-| the others | PASS | PASS (four runs) |
+| `busy`: a change while the handler runs | FAIL | PASS |
+| `close` | crash (exit 132) | PASS |
+| the others | PASS | PASS (16 runs) |
 
-In a simulator, `close` ended with a crash in libdispatch as long as the kqueues of the work queue, or the epoll and eventfd that wait for them, had ordinary numbers. It passes in the container on both builds, since Darling's own libdispatch does not use the work queue's kqueue. libkqueue's `test/vnode-shared.c` covers the kqueues of a program and passes on both builds.
+The descriptors behind a kqueue have numbers from 1000 up, and `close()` answers `EBADF` for them, so a program that closes every number up to its limit does not lose its dispatch events.
+
+`repeated` and `once` failed now and then on a busy computer with the first version of the shared watch: a change could be reported twice, or be missed while libdispatch had the source disabled for its handler. A watch now stays when its registration is disabled, and compares how often the event was raised.
+
+It also passes inside an iOS 26.5 simulator, where libdispatch is Apple's. libkqueue's `test/vnode-shared.c` covers the kqueues of a program and passes on both builds.

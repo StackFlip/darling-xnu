@@ -11,6 +11,12 @@
 #define DARLING_INTERNAL_FD_BASE 1000
 #define DARLING_LINUX_F_DUPFD_CLOEXEC 1030
 
+// Remembers that `fd` is one of these, so that the program cannot close it: close() answers EBADF, as for a number
+// that is not open. close_internal() forgets it again, so a descriptor in the internal range must be closed with that.
+void darling_internal_fd_add(int fd);
+void darling_internal_fd_remove(int fd);
+int darling_internal_fd_check(int fd);
+
 // Moves `fd` into the internal range and returns the new number. A negative `fd` is returned as it is, and a
 // descriptor that cannot be moved (the process limit is below the range) stays where it is.
 static inline int darling_internal_fd(int fd)
@@ -21,6 +27,7 @@ static inline int darling_internal_fd(int fd)
 	if (high < 0)
 		return fd;
 	LINUX_SYSCALL(__NR_close, fd);
+	darling_internal_fd_add((int) high);
 	return (int) high;
 }
 

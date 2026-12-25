@@ -16,10 +16,11 @@ _Static_assert(sizeof(struct xsim_epoll_event)==12,"x86_64 epoll_event");
 _Static_assert(sizeof(struct xsim_epoll_event)==16,"arm64 epoll_event");
 #endif
 struct xsim_event_wait {int poll,wake;};
+extern long close_internal(int);
 static inline void xsim_event_wait_close(struct xsim_event_wait *w)
 {
-    if(w->poll>=0)xsim_syscall(__NR_close,w->poll,0,0,0,0,0);
-    if(w->wake>=0)xsim_syscall(__NR_close,w->wake,0,0,0,0,0);
+    if(w->poll>=0)close_internal(w->poll);
+    if(w->wake>=0)close_internal(w->wake);
     w->poll=w->wake=-1;
 }
 static inline int xsim_event_wait_init(struct xsim_event_wait *w,int queue)

@@ -63,6 +63,16 @@ struct timespec
 	long tv_nsec;
 };
 
+// The part of Linux's struct statx (256 bytes) with the two times.
+struct statx_times
+{
+	char other[64];
+	struct { int64_t tv_sec; uint32_t tv_nsec; int32_t reserved; } access, birth, change, modification;
+	char more[128];
+};
+_Static_assert(sizeof(struct statx_times) == 256, "struct statx of Linux");
+#define LINUX_STATX_ATIME_MTIME	0x60
+
 struct xnu_attrreference_set
 {
 	int32_t attr_dataoffset;
@@ -232,20 +242,14 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 		struct timespec* ts = (struct timespec*) next;
 		next += sizeof(struct timespec);
 	}
-    if (alist->commonattr & ATTR_CMN_MODTIME)
+	// access and modification time
+	struct timespec times[2] = {
+		{ LINUX_UTIME_OMIT, LINUX_UTIME_OMIT },
+		{ LINUX_UTIME_OMIT, LINUX_UTIME_OMIT }
+	};
+	if (alist->commonattr & ATTR_CMN_MODTIME)
 	{
-		struct timespec* ts = (struct timespec*) next;
-		struct timespec times[2] = {
-			{ LINUX_UTIME_OMIT, LINUX_UTIME_OMIT },
-			*ts
-		};
-#if HAS_PATH
-		rv = LINUX_SYSCALL(__NR_utimensat, LINUX_AT_FDCWD, vc.path, times, linux_at_flag);
-#else
-		rv = LINUX_SYSCALL(__NR_utimensat, fd, 0, times, linux_at_flag);
-#endif
-		if (rv < 0)
-			return errno_linux_to_bsd(rv);
+		times[1] = *(struct timespec*) next;
 		next += sizeof(struct timespec);
 	}
 	if (alist->commonattr & ATTR_CMN_CHGTIME)
@@ -255,11 +259,27 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 	}
 	if (alist->commonattr & ATTR_CMN_ACCTIME)
 	{
-		struct timespec* ts = (struct timespec*) next;
-		struct timespec times[2] = {
-			*ts,
-			{ LINUX_UTIME_OMIT, LINUX_UTIME_OMIT }
-		};
+		times[0] = *(struct timespec*) next;
+		next += sizeof(struct timespec);
+	}
+	if (alist->commonattr & (ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME))
+	{
+		// Both in one call: inotify reports a change of only one of them as a write or a read, so a kqueue would
+		// not report NOTE_ATTRIB. utimensat() of libc comes here, and touch(1) with it. The time that is not
+		// asked for is therefore set to what it is.
+		if (times[0].tv_nsec == LINUX_UTIME_OMIT || times[1].tv_nsec == LINUX_UTIME_OMIT)
+		{
+			struct statx_times now;
+#if HAS_PATH
+			rv = LINUX_SYSCALL(__NR_statx, LINUX_AT_FDCWD, vc.path, linux_at_flag, LINUX_STATX_ATIME_MTIME, &now);
+#else
+			rv = LINUX_SYSCALL(__NR_statx, fd, "", LINUX_AT_EMPTY_PATH, LINUX_STATX_ATIME_MTIME, &now);
+#endif
+			if (rv >= 0 && times[0].tv_nsec == LINUX_UTIME_OMIT)
+				times[0] = (struct timespec) { now.access.tv_sec, now.access.tv_nsec };
+			else if (rv >= 0)
+				times[1] = (struct timespec) { now.modification.tv_sec, now.modification.tv_nsec };
+		}
 #if HAS_PATH
 		rv = LINUX_SYSCALL(__NR_utimensat, LINUX_AT_FDCWD, vc.path, times, linux_at_flag);
 #else
@@ -267,7 +287,6 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 #endif
 		if (rv < 0)
 			return errno_linux_to_bsd(rv);
-		next += sizeof(struct timespec);
 	}
 	if (alist->commonattr & ATTR_CMN_FNDRINFO)
 	{

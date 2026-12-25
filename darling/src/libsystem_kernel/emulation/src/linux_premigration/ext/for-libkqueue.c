@@ -17,6 +17,10 @@ int _dserver_rpc_kqchan_proc_open_4libkqueue(int32_t pid, uint32_t flags, int* o
 	return dserver_rpc_kqchan_proc_open(pid, flags, out_socket);
 };
 
+int _dserver_rpc_attribute_watch_4libkqueue(int fd, int* out_event) {
+	return dserver_rpc_attribute_watch(fd, out_event);
+};
+
 int _dup_4libkqueue(int fd) {
 	int ret;
 

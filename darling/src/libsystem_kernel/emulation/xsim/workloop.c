@@ -35,7 +35,7 @@ extern unsigned long _pthread_qos_class_encode(unsigned int,int,unsigned long);
 extern int thread_info(uint32_t,int,int *,unsigned int *);
 struct timespec {long sec,nsec;};
 struct event64 {uint64_t ident;int16_t filter;uint16_t flags;uint32_t fflags;int64_t data;uint64_t udata,ext[2];};
-extern int kqueue_impl(void);
+extern int __darling_kqueue_internal(void);
 extern int kevent64_impl(int,const struct event64 *,int,struct event64 *,int,unsigned int,const struct timespec *);
 /* The event detail carries the note's QoS and, for a received Mach message, its
  * QoS and auxiliary length, which event64 cannot represent. Messages are
@@ -45,7 +45,6 @@ extern int kevent64_qos_data_impl(int,const struct event64 *,int,struct event64 
                                   struct xsim_kevent_qos *,void *,size_t *);
 extern int kqueue_close(int);
 extern void kqueue_closed_fd(int);
-#define kqueue kqueue_impl
 #define kevent64 kevent64_impl
 #define close kqueue_close
 extern void _simple_dprintf(int,const char *,...);
@@ -1483,7 +1482,7 @@ static int create_manager_locked(struct loop *loop)
 static struct loop *allocate_loop_locked(uint64_t id,int retained,int policy,int priority,int percent,int refill,int *error)
 {
     struct loop *loop=calloc(1,sizeof(*loop));if(!loop){*error=12;return 0;}
-    loop->id=id;loop->slab_count=1;loop->descriptor=kqueue();
+    loop->id=id;loop->slab_count=1;loop->descriptor=__darling_kqueue_internal();
     if(loop->descriptor<0){int allocation_error=*__error();free(loop);*error=allocation_error;return 0;}
     #ifdef XSIM_WORKLOOP_EVENT_WAIT
     if(xsim_event_wait_init(&loop->event_wait,loop->descriptor)){close(loop->descriptor);free(loop);*error=12;return 0;}

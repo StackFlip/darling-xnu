@@ -11,6 +11,11 @@ int _dserver_rpc_kqchan_mach_port_open_4libkqueue(uint32_t port_name, void* rece
 VISIBLE
 int _dserver_rpc_kqchan_proc_open_4libkqueue(int32_t pid, uint32_t flags, int* out_socket);
 
+// Gives an eventfd that becomes readable again with each change of the regular
+// file's attributes. Other programs share it, so it must not be read.
+VISIBLE
+int _dserver_rpc_attribute_watch_4libkqueue(int fd, int* out_event);
+
 VISIBLE
 int _dup_4libkqueue(int fd);
 

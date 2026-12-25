@@ -32,7 +32,7 @@ extern void _pthread_setspecific_static(unsigned long,const void *);
 extern unsigned int _pthread_qos_class_decode(unsigned long,int *,unsigned long *);
 struct timespec { long sec,nsec; };
 struct event64 { uint64_t ident;int16_t filter;uint16_t flags;uint32_t fflags;int64_t data;uint64_t udata,ext[2]; };
-extern int kqueue_impl(void);
+extern int __darling_kqueue_internal(void);
 extern int kevent64_impl(int,const struct event64 *,int,struct event64 *,int,unsigned int,const struct timespec *);
 /* The event detail carries the note's QoS and, for a received Mach message, its
  * QoS and auxiliary length, which event64 cannot represent. Messages are
@@ -50,7 +50,6 @@ static int descriptor_kevent64(int fd,const struct event64 *changes,int nchanges
 {
     return kevent64(fd,changes,nchanges,events,nevents,flags,timeout);
 }
-#define kqueue kqueue_impl
 #define kevent64 kevent64_impl
 #define close kqueue_close
 extern void _simple_dprintf(int,const char *,...);
@@ -577,7 +576,7 @@ int xsim_pthread_workqueue_setup(const struct xsim_workqueue_config *candidate,s
     }
 #endif
     if (configuration.kevent_callback) {
-        default_queue=kqueue();
+        default_queue=__darling_kqueue_internal(); /* no number of the program: it may close all of those */
         if(default_queue<0) { int error=*__error();unlock();return error; }
     }
     if (configuration.kevent_callback) {

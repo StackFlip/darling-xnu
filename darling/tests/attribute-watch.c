@@ -13,10 +13,13 @@
 //  wider:    a source that also wants NOTE_WRITE and NOTE_DELETE gets those.
 //  replaced: the file is removed, and the one made at the same path afterwards is watched.
 //  kqueue:   a kqueue of the program reports a change at once, to a kevent() that does not wait.
-//  close:    dispatch goes on after the program closed the descriptors 3 to 255: its queue is none of them.
+//  numbers:  a timer and a process source take none of the program's descriptor numbers.
+//  close:    dispatch goes on after the program closed the descriptors 3 to 255: a timer and the end of a child
+//            are still reported.
 #include <dirent.h>
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,15 +131,38 @@ static void change(const char *path, mode_t mode)
 	waitpid(child, NULL, 0);
 }
 
+// How many of the numbers that a program gets from open() are in use.
+static int open_numbers(void)
+{
+	int count = 0;
+
+	for (int i = 3; i < 256; i++) // the default limit of a macOS process
+		count += fcntl(i, F_GETFD) != -1;
+	return count;
+}
+
+static int timer_fires(dispatch_queue_t queue)
+{
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * (int64_t)NSEC_PER_MSEC), queue,
+		^{ dispatch_semaphore_signal(done); });
+	return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, WAIT_MS * (int64_t)NSEC_PER_MSEC)) == 0;
+}
+
 int main(int argc, char **argv)
 {
 	static struct watch many[SOURCES];
 	char path[] = "/tmp/attribute-watch.XXXXXX", other_path[] = "/tmp/attribute-watch.XXXXXX";
 	struct watch one, late, wide;
-	int fd, other, ready[2], heard = 0, reported = 0, instances, kq, before;
+	int fd, other, ready[2], heard = 0, reported = 0, instances, kq, before, fires;
 	pid_t children[PROCESSES];
 	struct timespec now = {0, 0};
 	struct kevent event;
+	dispatch_queue_t queue = dispatch_queue_create("numbers", NULL);
+	dispatch_semaphore_t ended = dispatch_semaphore_create(0);
+	dispatch_source_t end;
+	pid_t child;
 
 	if (argc > 2 && strcmp(argv[1], "watch") == 0)
 		return watcher(argv[2]);
@@ -146,6 +172,19 @@ int main(int argc, char **argv)
 		perror("setup");
 		return 2;
 	}
+
+	child = fork();
+	if (child == 0) {
+		alarm(60);
+		pause();
+		_exit(0);
+	}
+	before = open_numbers();
+	end = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)child, DISPATCH_PROC_EXIT, queue);
+	dispatch_source_set_event_handler(end, ^{ dispatch_semaphore_signal(ended); });
+	dispatch_resume(end);
+	fires = timer_fires(queue);
+	check(fires && open_numbers() == before, "numbers", "a timer and a process source take no descriptor number");
 
 	for (int i = 0; i < PROCESSES; i++) {
 		children[i] = fork();
@@ -240,16 +279,18 @@ int main(int argc, char **argv)
 	unlink(path);
 	unlink(other_path);
 
-	for (int i = 3; i < 256; i++) // the default limit of a macOS process
+	// libdispatch ends a program that closes the descriptor of an active source.
+	dispatch_source_cancel(many[0].source);
+	dispatch_source_cancel(one.source);
+	dispatch_source_cancel(wide.source);
+	usleep(100000);
+	for (int i = 3; i < 256; i++)
 		close(i);
-	{
-		dispatch_semaphore_t done = dispatch_semaphore_create(0);
-		dispatch_time_t limit = dispatch_time(DISPATCH_TIME_NOW, WAIT_MS * (int64_t)NSEC_PER_MSEC);
-
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * (int64_t)NSEC_PER_MSEC),
-			dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ dispatch_semaphore_signal(done); });
-		check(dispatch_semaphore_wait(done, limit) == 0, "close", "a timer of dispatch still fires");
-	}
+	check(timer_fires(queue), "close", "a timer of dispatch still fires");
+	kill(child, SIGKILL);
+	check(dispatch_semaphore_wait(ended, dispatch_time(DISPATCH_TIME_NOW, WAIT_MS * (int64_t)NSEC_PER_MSEC)) == 0,
+		"close", "the end of a child is still reported");
+	waitpid(child, NULL, 0);
 	printf("%s\n", failures ? "FAIL" : "PASS");
 	return failures != 0;
 }

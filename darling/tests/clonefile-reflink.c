@@ -239,7 +239,8 @@ static int remove_entry(const char* entry, const struct stat* st, int type, stru
 	(void) st;
 	(void) type;
 	(void) position;
-	return remove(entry);
+	// A file's "._" file goes with it, so it may be gone before its turn.
+	return remove(entry) != 0 && errno != ENOENT;
 }
 
 // An optional first argument is the directory to test in, to pick the filesystem.

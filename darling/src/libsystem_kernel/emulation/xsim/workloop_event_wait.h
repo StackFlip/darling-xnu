@@ -1,6 +1,7 @@
 #ifndef XSIM_WORKLOOP_EVENT_WAIT_H
 #define XSIM_WORKLOOP_EVENT_WAIT_H
 #include "xsim_linux_compat.h"
+#include <darling/emulation/common/internal_fd.h>
 /* Linux readiness wait shared by the default queue and named work loops.
  * Collection stays in the owning engine; local wakes cover registry changes. */
 /* Linux packs struct epoll_event on x86_64 only (include/uapi/linux/eventpoll.h). */
@@ -23,8 +24,9 @@ static inline void xsim_event_wait_close(struct xsim_event_wait *w)
 }
 static inline int xsim_event_wait_init(struct xsim_event_wait *w,int queue)
 {
-    w->poll=(int)xsim_syscall(__NR_epoll_create1,0x80000,0,0,0,0,0);
-    w->wake=(int)xsim_syscall(__NR_eventfd2,0,0x80800,0,0,0,0);
+    /* Neither is a number of the program: it may close all of those. */
+    w->poll=darling_internal_fd((int)xsim_syscall(__NR_epoll_create1,0x80000,0,0,0,0,0));
+    w->wake=darling_internal_fd((int)xsim_syscall(__NR_eventfd2,0,0x80800,0,0,0,0));
     struct xsim_epoll_event ev={1U<<31|1,1};
     if(w->poll<0 || w->wake<0 || xsim_syscall(__NR_epoll_ctl,w->poll,1,queue,&ev,0,0)<0)goto fail;
     ev.events=1;ev.data=2;

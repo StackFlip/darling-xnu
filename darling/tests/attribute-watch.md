@@ -1,6 +1,6 @@
 # Dispatch sources for the attributes of a file
 
-`attribute-watch.c` checks that dispatch sources which watch a file for `NOTE_ATTRIB` only do not use an inotify instance, and that they still hear of every change.
+`attribute-watch.c` checks that dispatch sources which watch a file for `NOTE_ATTRIB` only do not use an inotify instance, and that they still hear of every change. It also checks that dispatch keeps out of the descriptor numbers a program uses.
 
 Linux gives a user 128 inotify instances by default (`fs.inotify.max_user_instances`). libdispatch in the simulator watches the file in `SIMULATOR_MEMORY_WARNINGS` in nearly every process, so one simulator alone could reach the limit. darlingserver now watches such a file once for all processes (`xsim/attribute_watches.hpp`) and gives them an eventfd to share. That is only for the kqueues of libdispatch and of the work queue. A kqueue of the program keeps its own inotify instance, because its events must be there as soon as the change was made.
 
@@ -19,6 +19,7 @@ Runs in a container without a simulator:
 |---|---|---|
 | `shared`: other processes without an inotify instance | FAIL | PASS (four runs) |
 | `shared`: this process without an inotify instance | FAIL | PASS (four runs) |
-| the 14 others | PASS | PASS (four runs) |
+| `numbers` | FAIL | PASS |
+| the others | PASS | PASS (four runs) |
 
-`close` passes there on both builds, since Darling's own libdispatch does not use the work queue's kqueue. libkqueue's `test/vnode-shared.c` covers the kqueues of a program and passes on both builds.
+In a simulator, `close` ended with a crash in libdispatch as long as the kqueues of the work queue, or the epoll and eventfd that wait for them, had ordinary numbers. It passes in the container on both builds, since Darling's own libdispatch does not use the work queue's kqueue. libkqueue's `test/vnode-shared.c` covers the kqueues of a program and passes on both builds.

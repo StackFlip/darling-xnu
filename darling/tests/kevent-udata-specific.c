@@ -6,6 +6,7 @@
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -99,6 +100,55 @@ static int test_socket(void)
 	return 0;
 }
 
+/* Signals, timers and user events have no descriptor, but follow the same rule */
+static int test_signal(void)
+{
+	int kq = kqueue();
+
+	CHECK(kq >= 0 && signal(SIGUSR1, SIG_IGN) != SIG_ERR);
+	CHECK(change(kq, SIGUSR1, EVFILT_SIGNAL, EV_ADD, 0, 1) == 0);
+	CHECK(change(kq, SIGUSR1, EVFILT_SIGNAL, EV_ADD, 0, 2) == 0);
+	CHECK(kill(getpid(), SIGUSR1) == 0);
+	CHECK(ready(kq) == (1u << 1 | 1u << 2));
+	CHECK(change(kq, SIGUSR1, EVFILT_SIGNAL, EV_DELETE, 0, 1) == 0);
+	CHECK(change(kq, SIGUSR1, EVFILT_SIGNAL, EV_DELETE, 0, 1) == ENOENT);
+	CHECK(kill(getpid(), SIGUSR1) == 0);
+	CHECK(ready(kq) == 1u << 2);
+	close(kq);
+	return 0;
+}
+
+static int test_timer(void)
+{
+	int kq = kqueue();
+	struct kevent_qos_s timers[2] = {
+		{.ident = 7, .filter = EVFILT_TIMER, .flags = EV_ADD | EV_ONESHOT | EV_UDATA_SPECIFIC,
+			.data = 10, .udata = 1},
+		{.ident = 7, .filter = EVFILT_TIMER, .flags = EV_ADD | EV_ONESHOT | EV_UDATA_SPECIFIC,
+			.data = 10, .udata = 2},
+	};
+
+	CHECK(kq >= 0 && kevent_qos(kq, timers, 2, NULL, 0, NULL, NULL, 0) == 0);
+	CHECK(ready(kq) == (1u << 1 | 1u << 2));
+	close(kq);
+	return 0;
+}
+
+static int test_user(void)
+{
+	int kq = kqueue();
+
+	CHECK(kq >= 0);
+	CHECK(change(kq, 7, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 1) == 0);
+	CHECK(change(kq, 7, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 2) == 0);
+	CHECK(change(kq, 7, EVFILT_USER, 0, NOTE_TRIGGER, 1) == 0);
+	CHECK(ready(kq) == 1u << 1);
+	CHECK(change(kq, 7, EVFILT_USER, 0, NOTE_TRIGGER, 2) == 0);
+	CHECK(ready(kq) == 1u << 2);
+	close(kq);
+	return 0;
+}
+
 static dispatch_source_t watch(int fd, dispatch_queue_t queue, _Atomic int *events)
 {
 	dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)fd,
@@ -145,13 +195,44 @@ static int test_dispatch(int file, const char *path)
 	return 0;
 }
 
+/* Two sources for one signal on one serial queue share a workloop */
+static int test_dispatch_signal(void)
+{
+	static _Atomic int events[2];
+	dispatch_queue_t serial = dispatch_queue_create("signals", NULL);
+	dispatch_source_t sources[2];
+
+	CHECK(signal(SIGUSR2, SIG_IGN) != SIG_ERR);
+	for (int i = 0; i < 2; i++) {
+		_Atomic int *count = &events[i];
+		sources[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR2, 0, serial);
+		dispatch_source_t source = sources[i];
+		dispatch_source_set_event_handler(source, ^{
+		  *count += (int)dispatch_source_get_data(source);
+		});
+		dispatch_activate(source);
+	}
+	usleep(300000);
+	CHECK(kill(getpid(), SIGUSR2) == 0);
+	usleep(300000);
+	CHECK(events[0] == 1 && events[1] == 1);
+
+	dispatch_source_cancel(sources[0]);
+	usleep(200000);
+	CHECK(kill(getpid(), SIGUSR2) == 0);
+	usleep(300000);
+	CHECK(events[0] == 1 && events[1] == 2);
+	return 0;
+}
+
 int main(void)
 {
 	char path[] = "/tmp/kevent-udata-specific.XXXXXX";
 	int file = mkstemp(path);
 
 	CHECK(file >= 0);
-	int failed = test_vnode(file, path) + test_socket() + test_dispatch(file, path);
+	int failed = test_vnode(file, path) + test_socket() + test_signal() + test_timer() +
+		test_user() + test_dispatch(file, path) + test_dispatch_signal();
 	unlink(path);
 	if (failed)
 		return 1;

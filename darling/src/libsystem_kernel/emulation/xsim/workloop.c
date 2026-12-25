@@ -734,16 +734,7 @@ static int ordinary_change(struct loop *loop,struct xsim_kevent_qos *event)
         else if(event->flags&ENABLE)note->disabled=0;
         wake_loop(loop);return 0;
     }
-    if(!note) {
-        /* The linked engine keeps one live note per udata for descriptors,
-         * Mach ports and processes, but keys the other filters by ident/filter
-         * only. Distinct live udata registrations of those are unsupported,
-         * not silently merged. */
-        if(!fd_filter(event->filter) && event->filter!=-5 && event->filter!=-8)for(struct note_slab *slab=&loop->first_slab;slab;slab=slab->next)
-            for(int i=0;i<SLAB_CAPACITY;i++)if(slab->notes[i].used && !slab->notes[i].detached &&
-                slab->notes[i].event.ident==event->ident && slab->notes[i].event.filter==event->filter)return 45;
-        note=empty_note(loop);if(!note)return 12;
-    }
+    if(!note) {note=empty_note(loop);if(!note)return 12;}
     struct event64 change={.ident=event->ident,.filter=event->filter,.flags=event->flags,
         .fflags=event->fflags,.data=event->data,.udata=event->udata,.ext={event->ext[0],event->ext[1]}};
     struct event64 receipt={0};

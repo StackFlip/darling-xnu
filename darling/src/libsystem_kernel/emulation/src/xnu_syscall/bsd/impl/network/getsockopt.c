@@ -24,9 +24,11 @@ extern void* memcpy(void*, const void*, __SIZE_TYPE__);
 #ifndef VARIANT_DYLD
 extern long xsim_sys_geteuid(void);
 extern long xsim_sys_getegid(void);
+extern void darling_process_uidgid(int pid, int* uid, int* gid);
 #else
 #define xsim_sys_geteuid() 0
 #define xsim_sys_getegid() 0
+#define darling_process_uidgid(pid, uid, gid) ((void)(pid), *(uid) = *(gid) = 0)
 #endif
 
 static int host_getsockopt(int fd, int optname, void* optval, int size)
@@ -39,8 +41,8 @@ static int host_getsockopt(int fd, int optname, void* optval, int size)
 }
 
 // Who is at the other end of a UNIX socket. SOL_LOCAL is also the number of IPPROTO_IP, whose options have the same
-// numbers: -ENOTSUP leaves those to the caller, and the credentials of another process, whose Darwin user the kernel
-// here does not know.
+// numbers: -ENOTSUP leaves those to the caller. The kernel here does not know the Darwin user of another process, so
+// darlingserver answers with the one it has now. XNU remembers who it was when the socket was connected.
 static int local_peer(int fd, int optname, void* optval, int* optlen)
 {
 	struct { int pid; unsigned int uid, gid; } peer = {0};
@@ -61,12 +63,19 @@ static int local_peer(int fd, int optname, void* optval, int* optlen)
 
 	if (optname == LOCAL_PEERCRED)
 	{
-		if (peer.pid != sys_getpid())
-			return -ENOTSUP;
+		int uid, gid;
+
+		if (peer.pid == sys_getpid())
+		{
+			uid = xsim_sys_geteuid();
+			gid = xsim_sys_getegid();
+		}
+		else
+			darling_process_uidgid(peer.pid, &uid, &gid);
 		answer.cred.cr_version = XUCRED_VERSION;
-		answer.cred.cr_uid = xsim_sys_geteuid();
+		answer.cred.cr_uid = uid;
 		answer.cred.cr_ngroups = 1;
-		answer.cred.cr_groups[0] = xsim_sys_getegid();
+		answer.cred.cr_groups[0] = gid;
 		size = sizeof(answer.cred);
 	}
 	else

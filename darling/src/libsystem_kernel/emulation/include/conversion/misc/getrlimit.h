@@ -60,4 +60,16 @@ static inline unsigned long long rlim_bsd_to_linux(unsigned long long value)
 	return value == XNU_RLIM_INFINITY ? LINUX_RLIM_INFINITY : value;
 }
 
+// "No core file" is a limit of 0 on Darwin. With 0, Linux still starts the crash handler that core_pattern names,
+// and the dead process waits for it. With 1 it does not (do_coredump() in fs/coredump.c), so 0 is stored as 1.
+static inline unsigned long long core_limit_linux_to_bsd(unsigned long long value)
+{
+	return value == 1 ? 0 : value;
+}
+
+static inline unsigned long long core_limit_bsd_to_linux(unsigned long long value)
+{
+	return value == 0 ? 1 : value;
+}
+
 #endif // DARLING_CONVERSION_MISC_GETRLIMIT

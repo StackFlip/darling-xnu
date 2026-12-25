@@ -32,6 +32,16 @@ long sys_setrlimit(unsigned int which, const struct xnu_rlimit* rlp)
 	if (which == LINUX_RLIMIT_NOFILE)
 		return nofile_limit_set(rlp);
 
+	if (which == LINUX_RLIMIT_CORE) {
+		struct xnu_rlimit core = lim;
+
+		core.rlim_cur = core_limit_bsd_to_linux(lim.rlim_cur);
+		core.rlim_max = core_limit_bsd_to_linux(lim.rlim_max);
+		if (LINUX_SYSCALL(__NR_prlimit64, 0, which, &core, 0) == 0)
+			return 0;
+		// Not below a hard limit of 0 that this process was started with: try the values as they are.
+	}
+
 	ret = LINUX_SYSCALL(__NR_prlimit64, 0, which, &lim, 0);
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);

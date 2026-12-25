@@ -30,6 +30,11 @@ long sys_getrlimit(unsigned int which, struct xnu_rlimit* rlp)
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
+	if (lwhich == LINUX_RLIMIT_CORE) {
+		rlp->rlim_cur = core_limit_linux_to_bsd(rlp->rlim_cur);
+		rlp->rlim_max = core_limit_linux_to_bsd(rlp->rlim_max);
+	}
+
 	rlp->rlim_cur = rlim_linux_to_bsd(rlp->rlim_cur);
 	rlp->rlim_max = rlim_linux_to_bsd(rlp->rlim_max);
 

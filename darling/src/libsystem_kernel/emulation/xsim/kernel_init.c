@@ -200,7 +200,10 @@ extern void _libc_initializer(const struct xsim_libc_functions *,const char *con
 typedef void (*libc_initializer)(const struct xsim_libc_functions *,const char *const *,const char *const *,const void *);
 static void observe_libc_initializer(const struct xsim_libc_functions *,const char *const *,const char *const *,const void *);
 struct libc_interpose {libc_initializer replacement,original;};
-__attribute__((used,section("__DATA,__interpose")))
+/* dyld interposes only the records of a section named __interpose, and Apple's builder of the shared cache refuses a
+ * library that has one. So the simulator's own kernel library interposes _libc_initializer. This record is for a
+ * simulator runtime whose library is older: whoever starts it renames the section in its copy of this library. */
+__attribute__((used,section("__DATA,__libc_record")))
 static const struct libc_interpose libc_record={observe_libc_initializer,_libc_initializer};
 static void observe_libc_initializer(const struct xsim_libc_functions *functions,const char *const *environment,
                                     const char *const *apple,const void *variables)

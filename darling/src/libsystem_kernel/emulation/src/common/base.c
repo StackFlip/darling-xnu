@@ -1,4 +1,3 @@
-#define BUILDING_BASE_C
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/common/simple.h>

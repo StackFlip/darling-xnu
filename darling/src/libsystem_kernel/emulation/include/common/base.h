@@ -42,14 +42,12 @@ LINUX_ABI_END
 #define LINUX_SOCKETCALL_C(c, call, ...) \
 	LINUX_SYSCALL_C(c, __NR_socketcall, call, ((struct linux_socketcall_args) { { __VA_ARGS__ } }).args)
 
-#ifndef BUILDING_BASE_C
-
+// Not variadic: Apple's arm64 ABI passes variadic arguments on the stack, where
+// the definition doesn't look for them.
 CPP_EXTERN_BEGIN
 VISIBLE
-int __linux_syscall(int nr, ...);
+int __linux_syscall(int nr, long a1, long a2, long a3, long a4, long a5, long a6);
 CPP_EXTERN_END
-
-#endif /* BUILDING_BASE_C */
 
 #if defined(__x86_64__) || defined(__aarch64__)
 #	define LL_ARG(x) (x)

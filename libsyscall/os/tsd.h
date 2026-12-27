@@ -60,7 +60,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-extern int __linux_syscall(int nr, ...);
+/* Six longs, not variadic: on arm64 Darwin a variadic call passes them on the
+ * stack, where the definition never looks. */
+extern int __linux_syscall(int nr, long a1, long a2, long a3, long a4, long a5, long a6);
 #ifdef __arm64__
 extern long sys_thread_get_rseq_cpu_id_offset(void);
 #endif
@@ -96,9 +98,9 @@ _os_cpu_number(void)
 			// a migration between the reads makes them disagree; try a few times
 			for (attempt = 0; attempt < 3; attempt++) {
 				unsigned int before = 0, after = 0, lo, hi, aux;
-				__linux_syscall(__NR_getcpu, &before, 0, 0, 0, 0, 0);
+				__linux_syscall(__NR_getcpu, (long)&before, 0, 0, 0, 0, 0);
 				__asm__ volatile ("rdtscp" : "=a" (lo), "=d" (hi), "=c" (aux));
-				__linux_syscall(__NR_getcpu, &after, 0, 0, 0, 0, 0);
+				__linux_syscall(__NR_getcpu, (long)&after, 0, 0, 0, 0, 0);
 				(void) lo; (void) hi;
 				if (before == after) {
 					usable = (aux & 0xfff) == before;
@@ -128,11 +130,7 @@ _os_cpu_number(void)
 #endif
 
 	unsigned int cpu_num = 0;
-	/* __linux_syscall is defined with six longs, not variadic: on arm64 Darwin
-	 * a variadic call passes them on the stack, where it never looks, and the
-	 * kernel sees garbage (getcpu then fails with EFAULT on every call). */
-	int status = ((int (*)(int, long, long, long, long, long, long))__linux_syscall)(
-		__NR_getcpu, (long)&cpu_num, 0, 0, 0, 0, 0);
+	int status = __linux_syscall(__NR_getcpu, (long)&cpu_num, 0, 0, 0, 0, 0);
 	// should we even check? i don't think it's possible for it to fail with these arguments
 	if (status < 0) {
 		return 0; // i guess?

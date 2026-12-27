@@ -320,35 +320,37 @@ static int attr_read_flags(int fd,uint64_t *flags)
     if(rc==-25 || rc==-95) {*flags=0;return 0;}
     return rc;
 }
-static int attr_flags(int fd,const struct attr_linux_statx *before,uint32_t *flags)
+/* Most files have no extended attributes. Then one call answers for the flags, the Finder info and the resource fork.
+ * Returns 0 without attributes, a positive number with some, or a Linux error. */
+static int attr_has_xattrs(int fd,const struct attr_linux_statx *st)
+{
+    unsigned type=st->mode&0170000;
+    if(type!=0040000 && type!=0100000)return 0;
+    char path[48];attr_fdpath(fd,path);
+    int rc=(int)xsim_syscall(__NR_listxattr,path,0,0,0,0,0);
+    return rc==-95?0:rc;
+}
+static int attr_flags(int fd,const struct attr_linux_statx *before,int xattrs,uint32_t *flags)
 {
     if((before->mask&0x7ff)!=0x7ff)return 1;
     unsigned type=before->mode&0170000;
     if(type!=0040000 && type!=0100000)return 1;
-    int rc;
-    char path[48];attr_fdpath(fd,path);
-    int held=(int)xsim_syscall(__NR_openat,LINUX_AT_FDCWD,path,0x80800,0,0,0);
-    /* Linux O_RDONLY requires read permission on the inode (unlike XNU
-     * READ_ATTRIBUTES); on EACCES omit ATTR_CMN_FLAGS via RETURNED_ATTRS
-     * instead of failing USERACCESS/stat queries on 0000 objects. */
-    if(held<0)return held==-13?1:held;
-    struct attr_linux_statx after={0};uint64_t first=0,second=0;
-    rc=(int)xsim_syscall(__NR_statx,held,"",0x1100,0x1fff,&after,0);
-    if(rc>=0 && !attr_same(before,&after))rc=-116;
-    if(rc>=0)rc=attr_read_flags(held,&first);
-    if(rc>=0)rc=(int)xsim_syscall(__NR_flistxattr,held,0,0,0,0,0);
-    if(rc>0)rc=1; /* Unmodeled xattrs: unavailable, not a zero answer. */
-    else if(rc==0) {
-        rc=attr_read_flags(held,&second);
-        if(rc>=0 && first!=second)rc=-11;
-        if(rc>=0)rc=(int)xsim_syscall(__NR_statx,fd,"",0x1100,0x1fff,&after,0);
-        if(rc>=0 && !attr_same(before,&after))rc=-116;
-        /* Translate only shared semantics. Allocation/compression hints and
-         * other Linux-only flags do not describe BSD flags. */
+    if(xattrs)return 1; /* Unmodeled xattrs: unavailable, not a zero answer. */
+    uint64_t found=before->attributes;
+    if((before->attributes_mask&0x70)!=0x70) {
+        /* The filesystem does not tell statx about its flags. O_RDONLY needs read permission on the inode (unlike
+         * XNU READ_ATTRIBUTES); on EACCES omit ATTR_CMN_FLAGS via RETURNED_ATTRS instead of failing. */
+        char path[48];attr_fdpath(fd,path);
+        int held=(int)xsim_syscall(__NR_openat,LINUX_AT_FDCWD,path,0x80800,0,0,0);
+        if(held<0)return held==-13?1:held;
+        int rc=attr_read_flags(held,&found);
+        xsim_syscall(__NR_close,held,0,0,0,0,0);
+        if(rc<0)return rc;
     }
-    xsim_syscall(__NR_close,held,0,0,0,0,0);
-    if(rc==0)*flags=((first&0x10)?0x20000:0)|((first&0x20)?0x40000:0)|((first&0x40)?1:0);
-    return rc;
+    /* Translate only shared semantics. Allocation/compression hints and other Linux-only flags do not describe BSD
+     * flags. STATX_ATTR_IMMUTABLE, APPEND and NODUMP have the values of the FS_*_FL flags. */
+    *flags=((found&0x10)?0x20000:0)|((found&0x20)?0x40000:0)|((found&0x40)?1:0);
+    return 0;
 }
 /* STATX_ATTR_MOUNT_ROOT is a descriptor fact. Before publishing a negative,
  * require that the descriptor's current canonical namespace path still opens
@@ -389,9 +391,9 @@ static int attr_useraccess(int fd,uint32_t *perms)
 /* XNU vfs_attrlist.c:385,565,1929-1953 backs ATTR_CMN_FNDRINFO with the
  * 32-byte FinderInfo extended attribute (user.com.apple.FinderInfo on Linux).
  * Absence or wrong length is omitted via RETURNED_ATTRS rather than failing. */
-static int attr_finderinfo(int fd,const struct attr_linux_statx *st,unsigned char out[32])
+static int attr_finderinfo(int fd,int xattrs,unsigned char out[32])
 {
-    if((st->mode&0170000)==0120000)return 1;
+    if(!xattrs)return 1;
     char p[48];attr_fdpath(fd,p);
     long rc=xsim_syscall(__NR_getxattr,p,"user.com.apple.FinderInfo",out,32,0,0);
     if(rc==32)return 0;
@@ -476,10 +478,10 @@ static int bulk_children(int fd,const struct attr_linux_statx *before,uint32_t *
 }
 /* XNU vfs_attrlist.c:2225-2253 adds resource-fork length and rounded
  * block allocation when the ResourceFork xattr is present on regular files. */
-static int attr_rsrc_size(int fd,const struct attr_linux_statx *st,
+static int attr_rsrc_size(int fd,const struct attr_linux_statx *st,int xattrs,
                           uint64_t *rlength,uint64_t *ralloc)
 {
-    if((st->mode&0170000)!=0100000){*rlength=0;*ralloc=0;return 0;}
+    if((st->mode&0170000)!=0100000 || !xattrs){*rlength=0;*ralloc=0;return 0;}
     char p[48];attr_fdpath(fd,p);
     long rc=xsim_syscall(__NR_getxattr,p,"user.com.apple.ResourceFork",0,0,0,0);
     if(rc<0) {
@@ -661,13 +663,18 @@ static long attr_modern_fd(int fd,struct xsim_attrs a,void *buffer,size_t capaci
     /* XNU vfs_attrlist.c:1725-1728: successful nonbulk ERROR is packed
      * before NAME only without RETURNED_ATTRS or with PACK_INVAL. */
     if((a.common&0x20000000U) && (!(a.common&0x80000000U) || (options&8)))v.common|=0x20000000U;
+    int xattrs=0;
+    if((a.common&0x44000U) || (type==1 && (a.file&6U))) {
+        xattrs=attr_has_xattrs(fd,&st);
+        if(xattrs<0)return errno_linux_to_bsd(xattrs);
+    }
     if(a.common&0x4000U) {
-        error=attr_finderinfo(fd,&st,v.fndrinfo);
+        error=attr_finderinfo(fd,xattrs,v.fndrinfo);
         if(error<0)return errno_linux_to_bsd(error);
         if(!error)v.common|=0x4000U;
     }
     if(a.common&0x40000U) {
-        error=attr_flags(fd,&st,&v.flags);
+        error=attr_flags(fd,&st,xattrs,&v.flags);
         if(error<0)return errno_linux_to_bsd(error);
         if(!error)v.common|=0x40000U;
     }
@@ -743,7 +750,7 @@ static long attr_modern_fd(int fd,struct xsim_attrs a,void *buffer,size_t capaci
     }
     if(type==1 && (a.file&6U)) {
         uint64_t rlength=0,ralloc=0;
-        error=attr_rsrc_size(fd,&st,&rlength,&ralloc);
+        error=attr_rsrc_size(fd,&st,xattrs,&rlength,&ralloc);
         if(error<0)return errno_linux_to_bsd(error);
         if((a.file&2U) && (st.mask&0x200) && st.size<=(uint64_t)INT64_MAX-rlength) {
             v.totalsize=st.size+rlength;v.files|=2U;
@@ -884,7 +891,6 @@ long xsim_sys_ffsctl(int fd,unsigned long cmd,void *data,unsigned int options)
  * entries only after copyout; :4420-4436 returns count, EOF0 or ERANGE.
  * Linux d_off is an opaque64-bit continuation cookie, not an entry count. */
 #ifdef XSIM_FILESYSTEM_IDENTITY
-static unsigned char bulk_busy;
 static long bulk_seek(int fd,int64_t offset,int whence)
 {
 #ifdef XSIM_BULK_SEEK
@@ -893,52 +899,55 @@ static long bulk_seek(int fd,int64_t offset,int whence)
     return xsim_syscall(__NR_lseek,fd,offset,whence,0,0,0);
 #endif
 }
-static int bulk_packet(int directory,const char *name,size_t namelen,uint64_t inode,
-                       uint64_t mount,const struct xsim_attrs *a,uint64_t options,
-                       struct attr_record *r)
+/* `pair` identifies the filesystem of the folder. An entry on the same mount has the same one. */
+static int bulk_packet(int directory,const char *name,size_t namelen,uint64_t mount,const uint32_t pair[2],
+                       const struct xsim_attrs *a,uint64_t options,struct attr_record *r)
 {
-    int fd=(int)xsim_syscall(__NR_openat,directory,name,
-                             XSIM_LINUX_O_PATH|XSIM_LINUX_O_CLOEXEC|XSIM_LINUX_O_NOFOLLOW,0,0,0);
-    int error=fd<0?-errno_linux_to_bsd(fd):0;
-    struct attr_linux_statx st={0},after={0};
-    uint32_t pair[2]={0};
+    /* One statx answers for most requests. Only the others need a descriptor, and it keeps their answers about one
+     * object. The inode of the directory entry is no check: overlayfs has another one for folders. */
+    int fd=-1,error=0;
+    struct attr_linux_statx st={0};
     struct attr_values v={0};
     v.req=*a;v.common=0x80000009U;v.st=&st;v.name=name;v.namelen=namelen+1;v.options=options;
+    if((a->common&0x244000U) || (a->directory&2U) || (a->file&6U)) {
+        fd=(int)xsim_syscall(__NR_openat,directory,name,
+                             XSIM_LINUX_O_PATH|XSIM_LINUX_O_CLOEXEC|XSIM_LINUX_O_NOFOLLOW,0,0,0);
+        if(fd<0)error=-errno_linux_to_bsd(fd);
+    }
     if(!error) {
-        int rc=(int)xsim_syscall(__NR_statx,fd,"",0x1100,0x1fff,&st,0);
+        /* AT_NO_AUTOMOUNT with AT_EMPTY_PATH or AT_SYMLINK_NOFOLLOW */
+        int rc=fd>=0?(int)xsim_syscall(__NR_statx,fd,"",0x1800,0x1fff,&st,0)
+                    :(int)xsim_syscall(__NR_statx,directory,name,0x900,0x1fff,&st,0);
         if(rc<0)error=-errno_linux_to_bsd(rc);
         else if((st.mask&0x17ff)!=0x17ff)error=45;
         /* NOCROSSMOUNT in XNU's fallback: the mounted-on vnode's metadata
          * is unavailable through Linux openat. Retain the named error row,
          * never silently substitute a different mount's object/FSID. */
         else if(st.mount_id!=mount)error=45;
-        else if(st.inode!=inode)error=70;
     }
     if(!error) {
         v.type=attr_objtype(st.mode);
         if(!v.type)error=45;
-        else if((a->common&6U) || (a->fork&0x40U)) {
-            int rc=xsim_filesystem_identity(fd,pair);
-            if(rc)error=-rc;
-            else if((a->common&2U) && (!pair[0] || pair[0]==UINT32_MAX))error=84;
-            else {
-                v.devid=pair[0];v.fsid[0]=pair[0];v.fsid[1]=pair[1];v.realdev=pair[0];
-                if(a->common&2U)v.common|=2U;
-                if(a->common&4U)v.common|=4U;
-                if(a->fork&0x40U)v.extended|=0x40U;
-            }
+        else if((a->common&2U) && (!pair[0] || pair[0]==UINT32_MAX))error=84;
+        else {
+            v.devid=pair[0];v.fsid[0]=pair[0];v.fsid[1]=pair[1];v.realdev=pair[0];
+            v.common|=a->common&6U;v.extended|=a->fork&0x40U;
         }
     }
     if(!error) {
-        int rc;
+        int rc,xattrs=0;
         if((a->common&0x20000000U) && (options&8))v.common|=0x20000000U;
-        if(a->common&0x4000U) {
-            rc=attr_finderinfo(fd,&st,v.fndrinfo);
+        if((a->common&0x44000U) || (v.type==1 && (a->file&6U))) {
+            xattrs=attr_has_xattrs(fd,&st);
+            if(xattrs<0)error=-errno_linux_to_bsd(xattrs);
+        }
+        if(!error && (a->common&0x4000U)) {
+            rc=attr_finderinfo(fd,xattrs,v.fndrinfo);
             if(rc<0)error=-errno_linux_to_bsd(rc);
             else if(!rc)v.common|=0x4000U;
         }
         if(!error && (a->common&0x40000U)) {
-            rc=attr_flags(fd,&st,&v.flags);
+            rc=attr_flags(fd,&st,xattrs,&v.flags);
             if(rc<0)error=-errno_linux_to_bsd(rc);
             else if(!rc)v.common|=0x40000U;
         }
@@ -951,14 +960,13 @@ static int bulk_packet(int directory,const char *name,size_t namelen,uint64_t in
             rc=bulk_children(fd,&st,&v.children);
             if(rc<0)error=-errno_linux_to_bsd(rc);else v.dirs|=2U;
         }
-        if(!error && v.type==2 && (a->directory&4U)) {
-            rc=attr_mount(fd,&st,&v.mountstatus);
-            if(rc<0)error=-errno_linux_to_bsd(rc);
-            else if(!rc)v.dirs|=4U;
+        /* The name was just looked up, so this is the topmost mount, unlike a descriptor from earlier. */
+        if(!error && v.type==2 && (a->directory&4U) && (st.attributes_mask&0x2000)) {
+            v.mountstatus=(st.attributes&0x2000)?1:0;v.dirs|=4U;
         }
         if(!error && v.type==1 && (a->file&6U)) {
             uint64_t rlength=0,ralloc=0;
-            rc=attr_rsrc_size(fd,&st,&rlength,&ralloc);
+            rc=attr_rsrc_size(fd,&st,xattrs,&rlength,&ralloc);
             if(rc<0)error=-errno_linux_to_bsd(rc);
             else {
                 if((a->file&2U) && (st.mask&0x200) && st.size<=(uint64_t)INT64_MAX-rlength) {
@@ -969,11 +977,6 @@ static int bulk_packet(int directory,const char *name,size_t namelen,uint64_t in
                     v.totalalloc=st.blocks*512+ralloc;v.files|=4U;
                 }
             }
-        }
-        if(!error) {
-            rc=(int)xsim_syscall(__NR_statx,fd,"",0x1100,0x1fff,&after,0);
-            if(rc<0)error=-errno_linux_to_bsd(rc);
-            else if(!attr_same(&st,&after))error=70;
         }
     }
     if(fd>=0)xsim_syscall(__NR_close,fd,0,0,0,0,0);
@@ -1013,11 +1016,10 @@ long xsim_sys_getattrlistbulk(int directory,const struct xsim_attrs *attributes,
        (a.file&~0x3607U) || (a.fork&~0x350U))return -45;
     if(capacity<=32)return -34;
     if(capacity>1024*1024)return -45;
-    if(__atomic_test_and_set(&bulk_busy,__ATOMIC_ACQUIRE))return -35;
     int held=(int)xsim_syscall(__NR_fcntl,directory,1030,0,0,0,0);
     long result=0;int count=0;int64_t committed=-1;
     if(held<0){result=errno_linux_to_bsd(held);goto done;}
-    struct attr_linux_statx parent={0},current={0};uint32_t pair[2],again[2];
+    struct attr_linux_statx parent={0};uint32_t pair[2];
     int rc=(int)xsim_syscall(__NR_statx,held,"",0x1100,0x1fff,&parent,0);
     if(rc<0){result=errno_linux_to_bsd(rc);goto done;}
     if((parent.mode&0170000)!=0040000){result=-20;goto done;}
@@ -1046,17 +1048,11 @@ long xsim_sys_getattrlistbulk(int directory,const struct xsim_attrs *attributes,
             }
             if(!inode){result=-5;goto done;}
             struct attr_record record={{0},0};
-            (void)bulk_packet(held,name,len,inode,parent.mount_id,&a,options,&record);
+            (void)bulk_packet(held,name,len,parent.mount_id,pair,&a,options,&record);
             size_t bytes=record.cursor,padded=(bytes+7)&~(size_t)7;
             if(bytes>capacity-used){result=count?count:-34;goto done;}
             if(padded<=capacity-used)record.cursor=padded;
             attr_patch_u32(&record,0,(uint32_t)record.cursor);
-            rc=(int)xsim_syscall(__NR_statx,held,"",0x1100,0x1fff,&current,0);
-            if(rc<0){result=errno_linux_to_bsd(rc);goto done;}
-            if(!attr_same(&parent,&current)){result=-70;goto done;}
-            rc=xsim_filesystem_identity(held,again);
-            if(rc){result=rc;goto done;}
-            if(pair[0]!=again[0] || pair[1]!=again[1]){result=-70;goto done;}
             if(attr_copy((unsigned char *)buffer+used,record.bytes,record.cursor,1)){result=-14;goto done;}
             count++;used+=record.cursor;committed=cookie;pos+=length;
             if(capacity-used<=32){result=count;goto done;}
@@ -1071,7 +1067,6 @@ done:
         }
         xsim_syscall(__NR_close,held,0,0,0,0,0);
     }
-    __atomic_clear(&bulk_busy,__ATOMIC_RELEASE);
     /* XNU gives successfully copied records precedence over a later error. */
     return count?count:result;
 #endif

@@ -831,18 +831,6 @@ static void xsim_arena_unlock(struct xsim_arena_spin *s, uint64_t saved_mask)
         __builtin_trap();
 }
 
-static void xsim_fast_copy_pages(void *dst, const void *src, size_t len)
-{
-    if ((((uintptr_t)dst | (uintptr_t)src | len) & 7u) == 0u) {
-        uint64_t *d = (uint64_t *)dst;
-        const uint64_t *s = (const uint64_t *)src;
-        size_t q = len >> 3;
-        for (size_t i = 0; i < q; ++i) d[i] = s[i];
-        return;
-    }
-    xsim_copy_bytes(dst, src, len);
-}
-
 struct xsim_prod_arena_state {
     unsigned int pid;
     int failed;
@@ -1297,7 +1285,15 @@ static int xsim_make_named_copy_arena_fast(uint64_t map_start, uint64_t map_size
     }
 
     void *dst = (void *)(uintptr_t)(arena_base + (uint64_t)chosen_slot * XSIM_COPY_ARENA_SLOT_SIZE);
-    xsim_fast_copy_pages(dst, (const void *)(uintptr_t)map_start, (size_t)map_size);
+    const int copied = share_copy_pages((uint64_t)(uintptr_t)dst, map_start, map_size);
+    if (!copied) {
+        sm = xsim_arena_lock(&xsim_prod_spin, pid);
+        if (g_prod_arena.pid == pid && g_prod_arena.arena_id == arena_id) {
+            g_prod_arena.local_busy[chosen_slot >> 6] &= ~(1ULL << (chosen_slot & 63u));
+        }
+        xsim_arena_unlock(&xsim_prod_spin, sm);
+        return -1;
+    }
 
     struct xsim_make_named_copy_arena_req areq;
     xsim_zero_bytes(&areq, sizeof(areq));
@@ -1343,13 +1339,14 @@ static int xsim_make_named_copy_fast(uint64_t *size, uint64_t offset, int permis
         !copy_memory(&initial_handle, (uintptr_t)handle, sizeof(initial_handle), 0)) {
         return -1;
     }
-    if (!requested || requested > SHARE_LIMIT || offset > UINT64_MAX - requested - (PAGE - 1)) {
+    if (!requested || requested > SHARE_LIMIT || offset > UINT64_MAX - requested - (PROGRAM_PAGE - 1)) {
         return -1;
     }
-    uint64_t map_start = offset & ~(uint64_t)(PAGE - 1);
-    uint64_t map_end = (offset + requested + PAGE - 1) & ~(uint64_t)(PAGE - 1);
+    /* An entry holds whole pages of the program, and a receiver may map them all. */
+    uint64_t map_start = offset & ~(uint64_t)(PROGRAM_PAGE - 1);
+    uint64_t map_end = (offset + requested + PROGRAM_PAGE - 1) & ~(uint64_t)(PROGRAM_PAGE - 1);
     uint64_t map_size = map_end - map_start;
-    if (!map_size || map_size > (uint64_t)SHARE_LIMIT + PAGE) {
+    if (!map_size || map_size > (uint64_t)SHARE_LIMIT + PROGRAM_PAGE) {
         return -1;
     }
     uint64_t data_offset = (permission & 0x100000) ? (offset - map_start) : 0;
@@ -1370,6 +1367,8 @@ static int xsim_make_named_copy_fast(uint64_t *size, uint64_t offset, int permis
                                  (long)((size_t)map_size - written), 0, 0, 0);
         if (n < 0) {
             if (n == -4) continue;
+            if (written && share_rest_of_page(map_start + written, map_end) &&
+                !xsim_syscall(SYS_FTRUNCATE, fd, (long)map_size, 0, 0, 0, 0)) break;
             xsim_syscall(SYS_CLOSE, fd, 0, 0, 0, 0, 0);
             return -1;
         }
@@ -1504,9 +1503,10 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
         if((flags&VM_FLAGS_ANYWHERE)&&
            !((uint32_t)flags&~(VM_FLAGS_ANYWHERE|VM_FLAGS_ALIAS_MASK|VM_FLAGS_RETURN_DATA_ADDR))&&
            mask<=PAGE-1&&!(mask&(mask+1))&&
-           (uint64_t)size<=INT64_MAX-2*PAGE){
-            uint64_t base_rounded=((uint64_t)size+PAGE-1)&~(uint64_t)(PAGE-1);
-            uint64_t reserve_size=(flags&VM_FLAGS_RETURN_DATA_ADDR)?(base_rounded+PAGE):base_rounded;
+           (uint64_t)size<=INT64_MAX-2*PROGRAM_PAGE){
+            /* The server maps up to the end of the program's page. */
+            uint64_t base_rounded=((uint64_t)size+PROGRAM_PAGE-1)&~(uint64_t)(PROGRAM_PAGE-1);
+            uint64_t reserve_size=(flags&VM_FLAGS_RETURN_DATA_ADDR)?(base_rounded+PROGRAM_PAGE):base_rounded;
             long rva=xsim_linux_mmap((long)(hint&~(uint64_t)(PAGE-1)),(long)reserve_size,
                                      0,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
             if(!(rva<0&&rva>=-4095)&&(uint64_t)rva>=PAGE){
@@ -1536,8 +1536,8 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
                 int rpc_err=xsim_dserver_fast_rpc_ex(&mreq,sizeof(mreq),XSIM_DSERVER_CALLNUM_MAP_NAMED,
                                                      -1,&mrep,sizeof(mrep),&mapped_fd);
                 if(rpc_err==0&&mrep.code==0&&mapped_fd>=0&&mrep.fd_index==0&&
-                   mrep.map_size>=PAGE&&mrep.map_size<=reserve_size&&
-                   !(mrep.map_size&(PAGE-1))&&mrep.within_page<PAGE){
+                   mrep.map_size&&mrep.map_size<=reserve_size&&
+                   !(mrep.map_size&(LINUX_PAGE-1))&&mrep.within_page<PROGRAM_PAGE){
                     long mrc=xsim_linux_mmap(rva,(long)mrep.map_size,(long)mrep.linux_prot,
                                              MAP_SHARED|MAP_FIXED,(long)mapped_fd,(long)mrep.file_offset);
                     if(reserve_size>mrep.map_size){
@@ -1743,6 +1743,27 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
     obj_record((struct object){result,rounded,(int)pid,(flags&2)!=0,maximum,0,0,current,0});
     unlock(token);return 0;
 }
+/* Memory whose backing cannot become a shared one: images and files that a
+ * program may write, a stack, several mappings. XNU shares all of them
+ * (vm_memory_entry.c, mach_make_memory_entry_share). An entry for reading gets
+ * the contents of this moment, which is the same for memory that stays as it is:
+ * programs pass constants and finished buffers this way. An entry that can write
+ * needs the real memory, so that stays unsupported. */
+static int share_snapshot_entry(uint64_t *size,uint64_t offset,int permission,uint32_t *handle)
+{
+    uint64_t requested=0;
+    if(!(permission&1)||!copy_memory(&requested,(uintptr_t)size,sizeof(requested),0)||
+       !requested||offset>UINT64_MAX-requested)return K_NOT_SUPPORTED;
+    const int writable=share_range_writable(offset,requested);
+    if(writable<0)return K_INVALID_ADDRESS;
+    if(permission&2){
+        if(writable)return K_NOT_SUPPORTED;
+        if(!(permission&XSIM_PROT_IS_MASK))return K_PROTECTION_FAILURE;
+    }
+    const int copy=1|(permission&(int)XSIM_MEM_USE_DATA_ADDR)|0x200000;
+    const int fast=xsim_make_named_copy_fast(size,offset,copy,handle);
+    return fast>=0?fast:xsim_original_mach_make_memory_entry_64(mach_task_self_,size,offset,copy,handle,0);
+}
 /* The same self-task barrier covers extraction and every local mapping and
  * protection operation implemented here. The server must also serialize
  * remote VM operations before a general concurrent-use claim is valid. */
@@ -1764,9 +1785,8 @@ int xsim_mach_make_memory_entry_64(uint32_t task,uint64_t *size,uint64_t offset,
         uint64_t requested=0;uint32_t initial=0;
         if(copy_memory(&requested,(uintptr_t)size,sizeof(requested),0)&&
            copy_memory(&initial,(uintptr_t)handle,sizeof(initial),0)&&
-           requested&&requested<=SHARE_LIMIT&&offset<=UINT64_MAX-requested-(PAGE-1)){
-            uint64_t base=offset&~(uint64_t)(PAGE-1);
-            uint64_t extent=((offset+requested+PAGE-1)&~(uint64_t)(PAGE-1))-base;
+           requested&&requested<=CONVERT_LIMIT&&offset<=UINT64_MAX-requested-(PAGE-1)){
+            uint64_t base,extent;share_extent(offset,requested,&base,&extent);
             int known_private=0;
             for(int i=0;i<max_used_slot;i++){
                 if(objects[i].fixed_anon&&!objects[i].converted&&!objects[i].named&&
@@ -1798,9 +1818,8 @@ int xsim_mach_make_memory_entry_64(uint32_t task,uint64_t *size,uint64_t offset,
            !copy_memory(&initial,(uintptr_t)handle,sizeof(initial),0)||
            !copy_memory(&requested,(uintptr_t)size,sizeof(requested),1)||
            !copy_memory(&initial,(uintptr_t)handle,sizeof(initial),1))result=K_INVALID_ADDRESS;
-        else if(requested&&requested<=SHARE_LIMIT&&offset<=UINT64_MAX-requested-(PAGE-1)){
-            uint64_t base=offset&~(uint64_t)(PAGE-1);
-            uint64_t extent=((offset+requested+PAGE-1)&~(uint64_t)(PAGE-1))-base;
+        else if(requested&&requested<=CONVERT_LIMIT&&offset<=UINT64_MAX-requested-(PAGE-1)){
+            uint64_t base,extent;share_extent(offset,requested,&base,&extent);
             long keep_fd=-1;
             result=share_convert(base,extent,&keep_fd);
             if(!result){
@@ -1810,7 +1829,9 @@ int xsim_mach_make_memory_entry_64(uint32_t task,uint64_t *size,uint64_t offset,
             if(keep_fd>=0)xsim_syscall(SYS_CLOSE,keep_fd,0,0,0,0,0);
         }
     }
-    unlock(token);return result;
+    unlock(token);
+    if(result==K_NOT_SUPPORTED&&share_eligible)result=share_snapshot_entry(size,offset,permission,handle);
+    return result;
 }
 static int page_range_exact(uint64_t address,uint64_t size,uint64_t *base_out,uint64_t *rounded_out)
 {
@@ -1888,6 +1909,16 @@ int xsim_mach_vm_protect(uint32_t task,uint64_t address,uint64_t size,int maximu
     if(!result)update_exact_current(address,size,protection);
     unlock(token);return result;
 }
+/* A mapped entry ends with the program's page, or before that with the last
+ * Linux page of its file. Freeing the requested size frees all of it, as the
+ * kernel rounds the same way. */
+static uint64_t named_mapping_size(uint64_t address,uint64_t size)
+{
+    const uint64_t mask=PROGRAM_PAGE-1;
+    if(size&&size<=UINT64_MAX-mask)for(int i=0;i<max_used_slot;i++)
+        if(objects[i].named&&objects[i].address==address&&((objects[i].size+mask)&~mask)==((size+mask)&~mask))return objects[i].size;
+    return size;
+}
 int xsim_mach_vm_deallocate(uint32_t task,uint64_t address,uint64_t size)
 {
     mach_sq_scan_end();
@@ -1899,6 +1930,7 @@ int xsim_mach_vm_deallocate(uint32_t task,uint64_t address,uint64_t size)
     }
     if(xsim_try_release_consumer_arena_addr(address,size))return 0;
     struct lock_token token=lock();
+    size=named_mapping_size(address,size);
     int any_overlap=0,any_named=0;
     if(size&&address<=UINT64_MAX-size){
         for(int i=0;i<max_used_slot;i++)if(overlaps(address,size,&objects[i])){
@@ -1913,7 +1945,7 @@ int xsim_mach_vm_deallocate(uint32_t task,uint64_t address,uint64_t size)
     }
     for(int i=0;i<max_used_slot;i++)if(overlaps(address,size,&objects[i])){
         if(address!=objects[i].address||size>UINT64_MAX-(PAGE-1)||
-           ((size+PAGE-1)&~(uint64_t)(PAGE-1))!=objects[i].size){unlock(token);return K_NOT_SUPPORTED;}
+           (size!=objects[i].size&&((size+PAGE-1)&~(uint64_t)(PAGE-1))!=objects[i].size)){unlock(token);return K_NOT_SUPPORTED;}
         int result;
         if(objects[i].named){
             if(xsim_unmap_named_guard_locked(address,objects[i].size)==0)result=0;
@@ -1942,12 +1974,13 @@ long xsim_sys_munmap(void *address,size_t size)
 {
     if(xsim_try_release_consumer_arena_addr((uint64_t)(uintptr_t)address,(uint64_t)size))return 0;
     struct lock_token token=lock();
+    size=named_mapping_size((uintptr_t)address,size);
     if(partial_named_overlap((uintptr_t)address,size)){unlock(token);return -45;}
     for(int i=0;i<max_used_slot;i++)if(objects[i].named&&overlaps((uintptr_t)address,size,&objects[i])){
         uintptr_t entry=XSIM_VM_DEALLOCATE_ENTRY;
         int (*deallocate)(uint32_t,uint64_t,uint64_t)=(void *)entry;
         if(!((uintptr_t)address&(PAGE-1))&&size&&size<=UINT64_MAX-(PAGE-1)){
-            uint64_t rounded=((uint64_t)size+PAGE-1)&~(uint64_t)(PAGE-1);
+            uint64_t rounded=size==objects[i].size?size:((uint64_t)size+PAGE-1)&~(uint64_t)(PAGE-1);
             if(xsim_unmap_named_guard_locked((uint64_t)(uintptr_t)address,rounded)==0){
                 forget((uintptr_t)address,rounded);
                 unlock(token);return 0;

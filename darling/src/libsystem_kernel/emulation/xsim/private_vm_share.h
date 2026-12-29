@@ -20,7 +20,17 @@ struct share_register { struct share_range range;uint64_t mode,ioctls; };
 struct share_wp { struct share_range range;uint64_t mode; };
 struct share_region { uint64_t address,end,inode;int protection,shared,anonymous; };
 struct share_snapshot { uint64_t address,size,staging;int uffd; };
-enum { SHARE_LIMIT=16*1024*1024 };
+enum { SHARE_LIMIT=16*1024*1024, /* of a named copy that this process makes itself */
+       CONVERT_LIMIT=1024*1024*1024 };
+/* The program's pages: a receiver maps whole ones, so whole ones are converted. */
+#if defined(__aarch64__) || defined(__arm64__)
+enum { PROGRAM_PAGE=16384 };
+#else
+enum { PROGRAM_PAGE=4096 };
+#endif
+/* The smallest pages Linux can have here. PAGE is vm_page_size, which becomes the
+ * program's page size while a program starts. */
+enum { LINUX_PAGE=4096 };
 #define SHARE_FEATURES ((1ULL<<12)|(1ULL<<13))
 
 static int share_error(long value) { return value<0 && value>=-4095; }
@@ -153,6 +163,14 @@ static long share_uffd(void)
        (api.features&SHARE_FEATURES)!=SHARE_FEATURES){share_close(fd);return -95;}
     return fd;
 }
+/* 1 if the range has the part of the stack this thread uses now. While the range
+ * is protected against writes, the thread would wait for itself. */
+static int share_has_own_stack(uint64_t address,uint64_t size)
+{
+    enum { BELOW=65536 };
+    const uint64_t frame=(uint64_t)(uintptr_t)__builtin_frame_address(0);
+    return address<frame+PROGRAM_PAGE&&address+size>frame-BELOW;
+}
 static int share_protect(long fd,uint64_t address,uint64_t size)
 {
     struct share_register reg={{address,size},2,0};
@@ -161,13 +179,70 @@ static int share_protect(long fd,uint64_t address,uint64_t size)
         !(reg.ioctls&(1ULL<<6))||
         xsim_syscall(__NR_ioctl,fd,0xc018aa06,&wp,0,0,0);
 }
+/* Fill the new backing. Large ranges are often mostly untouched: leave holes for their empty pages. */
+static int share_fill(uint64_t staging,uint64_t address,uint64_t size)
+{
+    enum { DIRECT=1024*1024,CHUNK=4096 };
+    if(size<=DIRECT)return copy_memory((void *)(uintptr_t)staging,address,size,0);
+    uint64_t chunk[CHUNK/sizeof(uint64_t)];
+    for(uint64_t at=0;at<size;at+=CHUNK){
+        if(!copy_memory(chunk,address+at,CHUNK,0))return 0;
+        uint64_t used=0;
+        for(unsigned i=0;i<CHUNK/sizeof(uint64_t);i++)used|=chunk[i];
+        if(!used)continue;
+        uint64_t *to=(uint64_t *)(uintptr_t)(staging+at);
+        for(unsigned i=0;i<CHUNK/sizeof(uint64_t);i++)to[i]=chunk[i];
+    }
+    return 1;
+}
+/* The whole program pages around a range if one mapping has them, else its Linux pages. */
+static void share_extent(uint64_t offset,uint64_t requested,uint64_t *base,uint64_t *extent)
+{
+    const uint64_t end=offset+requested;
+    *base=offset&~(uint64_t)(LINUX_PAGE-1);
+    *extent=((end+LINUX_PAGE-1)&~(uint64_t)(LINUX_PAGE-1))-*base;
+    if((int)PROGRAM_PAGE==(int)LINUX_PAGE||end>UINT64_MAX-PROGRAM_PAGE)return;
+    const uint64_t from=offset&~(uint64_t)(PROGRAM_PAGE-1),to=(end+PROGRAM_PAGE-1)&~(uint64_t)(PROGRAM_PAGE-1);
+    struct share_region region;
+    if(!share_region_at(from,&region)||region.shared||to>region.end)return;
+    *base=from;*extent=to-from;
+}
+/* Linux maps a file up to the end of its last 4 KiB page. In iOS the rest of the
+ * program page is there too and reads as zeros. 1 if a range that ends at `end`
+ * lacks only such a rest, from `at` on. */
+static int share_rest_of_page(uint64_t at,uint64_t end)
+{
+    const uint64_t mask=PROGRAM_PAGE-1;
+    return (at&mask)&&end<=((at+mask)&~mask);
+}
+/* Copy whole Linux pages of this process. 0 if some are not there. */
+static int share_copy_pages(uint64_t to,uint64_t from,uint64_t size)
+{
+    if(copy_memory((void *)(uintptr_t)to,from,size,0))return 1;
+    struct share_region region;uint64_t at=from;const uint64_t end=from+size;
+    while(at<end&&share_region_at(at,&region))at=region.end;
+    if(at<=from||at>=end||!share_rest_of_page(at,end)||
+       !copy_memory((void *)(uintptr_t)to,from,at-from,0))return 0;
+    for(uint64_t *p=(uint64_t *)(uintptr_t)(to+(at-from)),*q=(uint64_t *)(uintptr_t)(to+size);p<q;p++)*p=0;
+    return 1;
+}
+/* 1 if a page of the range is writable, 0 if none is, -1 if one is not there. */
+static int share_range_writable(uint64_t address,uint64_t size)
+{
+    struct share_region region;int writable=0;
+    for(uint64_t at=address;at<address+size;at=region.end){
+        if(!share_region_at(at,&region))return at>address&&share_rest_of_page(at,address+size)?writable:-1;
+        writable|=(region.protection&2)!=0;
+    }
+    return writable;
+}
 static int share_convert(uint64_t address,uint64_t size,long *keep_fd_out)
 {
     if(keep_fd_out)*keep_fd_out=-1;
     struct share_region region;
     if(!share_region_at(address,&region)||region.shared||
        (region.anonymous?(region.protection!=3&&region.protection!=1):region.protection!=1)||
-       size>UINT64_MAX-address||address+size>region.end)return K_NOT_SUPPORTED;
+       size>UINT64_MAX-address||address+size>region.end||share_has_own_stack(address,size))return K_NOT_SUPPORTED;
     int maximum=(region.protection==3)?7:region.protection;
     for(int i=0;i<max_used_slot;i++)if(overlaps(address,size,&objects[i])){
         if(!objects[i].fixed_anon||objects[i].named||objects[i].converted)return K_NOT_SUPPORTED;
@@ -184,7 +259,7 @@ static int share_convert(uint64_t address,uint64_t size,long *keep_fd_out)
     staging=xsim_syscall(__NR_mmap,0,size,3,MAP_SHARED,fd,0);
     if(share_error(staging)){staging=-1;goto done;}
     if(uffd>=0&&share_protect(uffd,address,size)){result=K_NOT_SUPPORTED;goto done;}
-    if(!copy_memory((void *)(uintptr_t)staging,address,size,0)){result=K_INVALID_ADDRESS;goto done;}
+    if(!share_fill((uint64_t)staging,address,size)){result=K_INVALID_ADDRESS;goto done;}
     if(region.protection!=3&&xsim_syscall(__NR_mprotect,staging,size,region.protection,0,0,0)){
         result=K_NOT_SUPPORTED;goto done;
     }
@@ -218,7 +293,7 @@ static int share_snapshots_prepare(struct share_snapshot *snapshots,int *count)
     for(int i=0;i<max_used_slot;i++)if(objects[i].converted){
         struct object *o=&objects[i];struct share_region r;
         if(!share_region_at(o->address,&r)||!r.shared||r.address>o->address||
-           r.end<o->address+o->size||!(r.protection&1))goto unsupported;
+           r.end<o->address+o->size||!(r.protection&1)||share_has_own_stack(o->address,o->size))goto unsupported;
         long fd=share_uffd();if(fd<0)goto unsupported;
         if(share_protect(fd,o->address,o->size)){share_close(fd);goto unsupported;}
         long staging=xsim_syscall(__NR_mmap,0,o->size,3,0x22,-1,0);

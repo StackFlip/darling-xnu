@@ -48,7 +48,7 @@ static int schedule_pending(void)
 {
 	assert(mask() == baseline);
 	if (callbacks == 2) {
-		puts("worker: two callbacks restored the initial mask");
+		puts("worker: two callbacks started with the mask of a worker");
 		exit(0);
 	}
 	return 0;
@@ -56,9 +56,13 @@ static int schedule_pending(void)
 
 int main(void)
 {
-	uint64_t inherited = (1ull << (SIGUSR1 - 1)) | (1ull << 60);
-	assert(!syscall(__NR_rt_sigprocmask, 0, &inherited, NULL, 8));
-	baseline = mask();
+	/* A worker takes over only the realtime signals of the thread that asked for it. */
+	uint64_t inherited = (1ull << (SIGSEGV - 1)) | (1ull << 60);
+	assert(!syscall(__NR_rt_sigprocmask, 2, &inherited, NULL, 8));
+	baseline = (0x7fffffff & ~(1ull << (SIGKILL - 1)) & ~(1ull << (SIGSTOP - 1))) | (1ull << 60);
+	const int arrive[] = { SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGSEGV, SIGPIPE, SIGPROF, SIGSYS };
+	for (unsigned i = 0; i < sizeof(arrive) / sizeof(*arrive); i++)
+		baseline &= ~(1ull << (arrive[i] - 1));
 	configuration.worker_callback = callback;
 	struct worker_start start = { .bucket = buckets };
 	buckets[0] = (struct bucket){ .priority = 1, .pool = buckets, .workers = 1,

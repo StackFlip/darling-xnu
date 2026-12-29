@@ -9,6 +9,7 @@
 #include "workqueue.h"
 #include "local_mutex.h"
 #include "workloop_event_wait.h"
+#include "worker_signals.h"
 #include "xsim-credentials.h"
 #include "xsim_linux_compat.h"
 #ifdef XSIM_WORKLOOP_ENABLE_FEATURES
@@ -365,6 +366,7 @@ static void admit_deferred(void)
 static void *admission_helper(void *unused)
 {
     (void)unused;
+    set_worker_signal_mask();
     for(;;) {
         if(xsim_local_sem_wait(&admission_wake,0))__builtin_trap();
         admit_deferred();
@@ -382,8 +384,7 @@ static int start_admission_helper(void)
 
 static void *worker(void *context)
 {
-    uint64_t baseline;
-    if(xsim_syscall(__NR_rt_sigprocmask,0,0,&baseline,sizeof(baseline),0,0))__builtin_trap();
+    const uint64_t baseline=set_worker_signal_mask();
     struct worker_start *start=context;
     struct bucket *bucket=start->bucket;
     int result=(int)xsim_syscall(__NR_setpriority,0,0,bucket->nice,0,0,0);
@@ -466,6 +467,7 @@ static void to64(struct event64 *out,const struct xsim_kevent_qos *in)
 }
 static void *event_manager(void *unused)
 {
+    const uint64_t signals=set_worker_signal_mask();
     struct worker_start *start=unused;
     int scheduling=(int)xsim_syscall(__NR_setpriority,0,0,base_nice,0,0,0);
     atomic_store_explicit(&start->error,scheduling<0?-scheduling:0,memory_order_release);
@@ -537,6 +539,7 @@ static void *event_manager(void *unused)
         _pthread_setspecific_static(4,(const void *)service_priority);
         void *list=delivered;
         configuration.kevent_callback(&list,&count);
+        if(xsim_syscall(__NR_rt_sigprocmask,2,&signals,0,sizeof(signals),0,0))__builtin_trap();
         /* libdispatch returns changes to rearm/disable sources after delivery. */
         if (count<0 || count>EVENTS || (count && !list)) __builtin_trap();
         if (count) {

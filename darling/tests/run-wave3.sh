@@ -45,6 +45,9 @@ done
 build_test signal "$work"/*.c.o
 sed -n '/^enum { MAX_WORKERS=/,/^static struct xsim_workqueue_config configuration;/p;
     /^static int constrained_priority(/,/^}/p; /^static void \*worker(/,/^}/p' xsim/workqueue.c > "$work/worker.inc"
+sed -n '/^#define WORKER_SIGNALS /p; /^static uint64_t set_worker_signal_mask(/,/^}/p' \
+    xsim/worker_signals.h > "$work/signals.inc"
+cat "$work/worker.inc" >> "$work/signals.inc"; mv "$work/signals.inc" "$work/worker.inc"
 build_test worker
 sed -n '/^uint32_t mach_sq_exec_generation(/,/^}/p' src/xnu_syscall/mach/impl/mach_sq.c |
     sed '1,/^}/d' > "$work/path.inc"

@@ -7,6 +7,7 @@
 #include "workloop_event_wait.h"
 #include "workloop_handoff.h"
 #include "xsim-credentials.h"
+#include "worker_signals.h"
 #include "workloop_priority.h"
 #include "workloop_sync_ipc_refusal.h"
 #include "xsim_linux_compat.h"
@@ -1203,14 +1204,13 @@ static int thread_cputime_ns(uint64_t *out)
     *out=(uint64_t)now.sec*1000000000ULL+(uint64_t)now.nsec;
     return 0;
 }
-/* Every job after the first starts with the signal mask this thread was
- * created with, as a new worker inherits it from the manager. XNU resets a
- * returning workqueue thread's mask too (pthread_workqueue.c:3620-3628). */
+/* Every job starts with the worker signal mask: XNU also resets that of a
+ * returning workqueue thread (pthread_workqueue.c:3620-3628). */
 static void *worker(void *context)
 {
     struct servicer *s=context;
-    int pid=(int)xsim_syscall(__NR_getpid,0,0,0,0,0,0);uint64_t mask=0;
-    if(xsim_syscall(__NR_rt_sigprocmask,0,0,&mask,8,0,0))__builtin_trap();
+    int pid=(int)xsim_syscall(__NR_getpid,0,0,0,0,0,0);
+    const uint64_t mask=set_worker_signal_mask();
     for(;;) {
         if(xsim_handoff_wait(&s->work))__builtin_trap();
         struct callback_job *job=s->job;
@@ -1301,6 +1301,7 @@ static void *manager(void *context)
 {
     struct servicer *self=context;
     struct loop *loop=self->loop;
+    set_worker_signal_mask();
 #ifdef XSIM_WORKLOOP_EVENT_WAIT
     int retained_readiness=0;
 #endif
@@ -1409,6 +1410,7 @@ struct creator_start {xsim_handoff ready;int nice,error;};
 static void *creator(void *context)
 {
     struct creator_start *start=context;
+    set_worker_signal_mask();
     int result=(int)xsim_syscall(__NR_setpriority,0,0,start->nice,0,0,0);
     start->error=result<0?-result:0;
     int error=start->error;

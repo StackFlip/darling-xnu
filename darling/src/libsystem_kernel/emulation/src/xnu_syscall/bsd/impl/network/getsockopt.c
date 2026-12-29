@@ -10,7 +10,6 @@
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
-#include <darling/emulation/conversion/ioctl/termios.h>
 #include <darling/emulation/conversion/network/getsockopt.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
@@ -18,6 +17,9 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/network/sockopt_extra.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
+
+#define LINUX_SIOCINQ	0x541B
+#define LINUX_SIOCOUTQ	0x5411
 
 extern void* memcpy(void*, const void*, __SIZE_TYPE__);
 
@@ -102,8 +104,8 @@ static int bytes_waiting(int fd, int optname, void* optval, int* optlen)
 		return -EFAULT;
 	if (*optlen < 0)
 		return -EINVAL;
-	ret = LINUX_SYSCALL(__NR_ioctl, fd, optname == BSD_SO_NREAD ? LINUX_FIONREAD : LINUX_TIOCOUTQ, &count);
-	if (ret == -LINUX_EINVAL)
+	ret = LINUX_SYSCALL(__NR_ioctl, fd, optname == BSD_SO_NREAD ? LINUX_SIOCINQ : LINUX_SIOCOUTQ, &count);
+	if (ret == -EINVAL)
 		count = 0;
 	else if (ret < 0)
 		return errno_linux_to_bsd(ret);

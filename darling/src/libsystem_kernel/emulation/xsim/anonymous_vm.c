@@ -1863,6 +1863,40 @@ static int exceeds_maximum(uint64_t address,uint64_t size,int protection)
         (protection&~objects[i].maximum))return 1;
     return 0;
 }
+/* XNU vm_map.c, vm_map_protect with set_max: the new maximum has to be within the
+ * old one, and it also takes rights away from the current protection. The range
+ * may hold parts of mappings, and mappings that had no record until now. */
+static int lower_maximum(uint64_t base,uint64_t size,int protection)
+{
+    const uint64_t end=base+size;
+    for(int i=0;i<max_used_slot;i++)if(overlaps(base,size,&objects[i])){
+        if(protection&~objects[i].maximum)return K_PROTECTION_FAILURE;
+        if(objects[i].named&&(objects[i].address<base||objects[i].address+objects[i].size>end))return K_NOT_SUPPORTED;
+    }
+    if(share_range_writable(base,size)<0)return K_INVALID_ADDRESS;
+    obj_split(base);obj_split(end);
+    for(uint64_t at=base,next;at<end;at=next){
+        struct share_region region;
+        if(!share_region_at(at,&region))return K_INVALID_ADDRESS;
+        next=region.end<end?region.end:end;
+        int slot=-1;
+        for(int i=0;i<max_used_slot;i++){
+            if(!objects[i].size)continue;
+            if(overlaps(at,1,&objects[i])){
+                slot=i;
+                if(objects[i].address+objects[i].size<next)next=objects[i].address+objects[i].size;
+            }else if(objects[i].address>at&&objects[i].address<next)next=objects[i].address;
+        }
+        const int tracked=slot>=0;
+        if(!tracked&&(slot=obj_alloc_slot())<0)return K_RESOURCE_SHORTAGE;
+        const int current=region.protection&protection;
+        if(current!=region.protection&&
+           xsim_syscall(SYS_MPROTECT,(long)at,(long)(next-at),(long)current,0,0,0))return K_INVALID_ADDRESS;
+        if(!tracked)obj_set(slot,(struct object){at,next-at,(int)xsim_fast_pid(),0,protection,0,0,current,1});
+        else{objects[slot].maximum=protection;objects[slot].current=current;}
+    }
+    return 0;
+}
 long xsim_sys_mprotect(void *address,size_t size,int protection)
 {
     struct lock_token token=lock();
@@ -1886,7 +1920,7 @@ int xsim_mach_vm_protect(uint32_t task,uint64_t address,uint64_t size,int maximu
             unlock(token);return K_INVALID_ARGUMENT;
         }
         int idx=find_exact_object(base,rounded);
-        if(idx<0){unlock(token);return K_NOT_SUPPORTED;}
+        if(idx<0){int lowered=lower_maximum(base,rounded,protection);unlock(token);return lowered;}
         if(protection&~objects[idx].maximum){unlock(token);return K_PROTECTION_FAILURE;}
         int new_cur=objects[idx].current&protection;
         extern long xsim_signing_prepare_write(uint64_t,uint64_t) __attribute__((weak));

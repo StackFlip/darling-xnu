@@ -2028,8 +2028,45 @@ long xsim_sys_munmap(void *address,size_t size)
     if(!result&&size)forget((uintptr_t)address,size);
     unlock(token);return result;
 }
+/* Darwin maps files by whole program pages, and what follows the end of the
+ * file in its last page reads as zeros (XNU bsd/kern/kern_mman.c, mmap, and
+ * osfmk/vm/vm_map.c). Where Linux has smaller pages, it leaves that part of
+ * the program page out. Returns the length to map: whole program pages for a
+ * regular file, which file_size is then the size of, else the given length.
+ */
+static size_t file_mapping_size(void *address,size_t size,int flags,int fd,int64_t offset,uint64_t *file_size)
+{
+    const uint64_t mask=PROGRAM_PAGE-1;
+    *file_size=0;
+    if((int)PROGRAM_PAGE==(int)LINUX_PAGE||(flags&0x1000)||fd<0||offset<0||!size||size>INT64_MAX-mask||
+       ((flags&0x10)&&((uintptr_t)address&mask)))return size;
+    uint64_t st[18]={0};
+    if(xsim_sys_linux_fstat(fd,st)||(xsim_linux_stat_mode(st)&0170000)!=0100000)return size;
+    *file_size=st[6]; /* st_size, at the same place on both kinds of computer */
+    return (size+mask)&~mask;
+}
+/* Puts zeros behind the file in its last program page. A shared mapping
+ * keeps the file itself in the pages the program asked for, because the file
+ * may still grow into them.
+ */
+static void zero_rest_of_file_page(uint64_t mapped,size_t asked,size_t size,int protection,int flags,int64_t offset,
+                                   uint64_t file_size)
+{
+    const uint64_t mask=PROGRAM_PAGE-1,page=LINUX_PAGE-1;
+    if(file_size<=(uint64_t)offset)return;
+    const uint64_t in_file=file_size-(uint64_t)offset;
+    if(in_file>=size)return;
+    uint64_t from=(in_file+page)&~page,to=(in_file+mask)&~mask;
+    const uint64_t asked_end=((uint64_t)asked+page)&~page;
+    if((flags&1)&&from<asked_end)from=asked_end;
+    if(to>size)to=size;
+    if(from<to)(void)xsim_linux_mmap((long)(mapped+from),(long)(to-from),protection&7,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0);
+}
 long xsim_sys_mmap(void *address,size_t size,int protection,int flags,int fd,int64_t offset)
 {
+    uint64_t file_size;
+    const size_t asked=size;
+    size=file_mapping_size(address,size,flags,fd,offset,&file_size);
     struct lock_token token=lock();
     if(flags&0x10)for(int i=0;i<max_used_slot;i++)if(objects[i].named&&overlaps((uintptr_t)address,size,&objects[i])){unlock(token);return -45;}
     /* XNU bsd/kern/kern_mman.c:485-531 & vm_statistics.h:278-295: MAP_ANON
@@ -2060,6 +2097,7 @@ long xsim_sys_mmap(void *address,size_t size,int protection,int flags,int fd,int
      * Failed replacements retain the existing mapping and its state record.
      */
     if(result>=0&&size)forget((uintptr_t)result,size);
+    if(result>0&&file_size)zero_rest_of_file_page((uint64_t)result,asked,size,protection,flags,offset,file_size);
     if(result>0&&!(result<0&&result>=-4095)&&
        (flags&0x1003)==0x0001&&fd>=0&&size&&
        size<=(size_t)(INT64_MAX-PAGE)&&(protection&1)&&mach_task_self_){

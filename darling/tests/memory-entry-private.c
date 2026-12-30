@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
+extern kern_return_t mach_vm_copy(vm_map_t, mach_vm_address_t, mach_vm_size_t, mach_vm_address_t);
 extern kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);
 extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t *, mach_vm_size_t, mach_vm_offset_t, int,
 	mem_entry_name_port_t, memory_object_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
@@ -55,9 +56,35 @@ static void entry(const char *what, char *a, size_t n, int protection, int live)
 	mach_port_deallocate(mach_task_self(), port);
 }
 
+// A copy as CoreServices makes one of its app database.
+static char *copy_of(char *a, size_t n)
+{
+	char *b = get(n);
+	if (mach_vm_copy(mach_task_self(), (uintptr_t)a, n, (uintptr_t)b) || memcmp(a, b, n)) {
+		failures++;
+		printf("FAIL: a copy of %zu bytes\n", n);
+	}
+	return b;
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	// From the second copy on, programs can share the pages until they write to them.
+	for (size_t n = 65536; n <= 16777216; n *= 4) {
+		char *from = get(n);
+		for (size_t i = 0; i < n; i++)
+			from[i] = (char)(i * 13 >> 6);
+		char *first = copy_of(from, n), *second = copy_of(from, n), *third = copy_of(from, n);
+		entry("a copy", second, n, 3, 1);
+		second[1]++;
+		if (first[1] != from[1] || third[1] != from[1] || memcmp(second + 2, from + 2, n - 3) || memcmp(third, from, n)) {
+			failures++;
+			printf("FAIL: copies of %zu bytes change each other\n", n);
+		}
+		entry("a part of a copy", third + P, P, 3, 1);
+		entry("a copy of a copy", copy_of(second, n), n, 3, 1);
+	}
 	for (size_t megabytes = 1; megabytes <= 64; megabytes *= 4)
 		for (int extra = -1; extra < 2; extra++) {
 			size_t n = megabytes * 1048576 + extra * (long)P;

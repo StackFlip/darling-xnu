@@ -8,8 +8,10 @@
  * Raw Linux VM changes bypass the Darwin barrier. Read-only (PROT_READ)
  * private file mappings convert under the self-task lock() without UFFD,
  * since no thread can write to a PROT_READ mapping and Darwin protections
- * serialize on lock(). Writable private file mappings, multiple source VMAs,
- * unsupported flavours, and missing UFFD for anonymous ranges stay unsupported.
+ * serialize on lock(). A writable private mapping of a memory file is what the
+ * server can give for a large mach_vm_copy(); UFFD blocks its writers too. Writable private
+ * mappings of other files, multiple source VMAs, unsupported flavours, and
+ * missing UFFD for writable ranges stay unsupported.
  */
 #ifndef XSIM_PRIVATE_VM_SHARE_H
 #define XSIM_PRIVATE_VM_SHARE_H
@@ -241,7 +243,7 @@ static int share_convert(uint64_t address,uint64_t size,long *keep_fd_out)
     if(keep_fd_out)*keep_fd_out=-1;
     struct share_region region;
     if(!share_region_at(address,&region)||region.shared||
-       (region.anonymous?(region.protection!=3&&region.protection!=1):region.protection!=1)||
+       (region.protection!=3&&region.protection!=1)||
        size>UINT64_MAX-address||address+size>region.end||share_has_own_stack(address,size))return K_NOT_SUPPORTED;
     int maximum=(region.protection==3)?7:region.protection;
     for(int i=0;i<max_used_slot;i++)if(overlaps(address,size,&objects[i])){
@@ -250,7 +252,7 @@ static int share_convert(uint64_t address,uint64_t size,long *keep_fd_out)
     }
     if(obj_alloc_slot()<0)return K_RESOURCE_SHORTAGE;
     long uffd=-1;
-    if(region.anonymous){
+    if(region.anonymous||region.protection==3){
         uffd=share_uffd();if(uffd<0)return K_NOT_SUPPORTED;
     }
     long fd=xsim_syscall(__NR_memfd_create,"xsim-private-export",MFD_CLOEXEC,0,0,0,0);

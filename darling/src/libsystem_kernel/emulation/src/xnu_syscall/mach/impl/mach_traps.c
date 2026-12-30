@@ -199,7 +199,10 @@ retry:
 			__builtin_memcpy(&src_addr, req_bytes + 32, sizeof(src_addr));
 			__builtin_memcpy(&copy_size, req_bytes + 40, sizeof(copy_size));
 			__builtin_memcpy(&dst_addr, req_bytes + 48, sizeof(dst_addr));
-			if (copy_size > 0 && copy_size <= (16ULL << 20) &&
+			// The server can share the pages of a large copy with other programs (duct-tape/src/large-copy.h).
+			const bool may_share = copy_size >= (1ULL << 20) && copy_size <= (8ULL << 20) &&
+				((copy_size | dst_addr) & 4095) == 0;
+			if (copy_size > 0 && copy_size <= (16ULL << 20) && !may_share &&
 			    src_addr <= (~0ULL) - copy_size &&
 			    dst_addr <= (~0ULL) - copy_size &&
 			    (src_addr + copy_size <= dst_addr || dst_addr + copy_size <= src_addr)) {

@@ -133,6 +133,15 @@ struct xsim_map_named_capture {
     uint64_t *map_size_out;
 };
 static _Thread_local struct xsim_map_named_capture g_xsim_map_named_cap;
+/* The first use on a thread allocates memory, and the allocator changes memory
+ * with its own lock held. So never use the variable under lock(): ask for it
+ * before that. The barrier keeps the compiler from looking it up later. */
+static struct xsim_map_named_capture *xsim_map_named_capture_of_thread(void)
+{
+    struct xsim_map_named_capture *capture=&g_xsim_map_named_cap;
+    __asm__ volatile("":"+r"(capture));
+    return capture;
+}
 
 __attribute__((visibility("default")))
 void xsim_vm_map_named_capture_begin(int *fd_out, uint64_t *offset_out,
@@ -1490,6 +1499,7 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
         uint64_t rounded=0,mapped=0,hint=0;
         if(!copy_memory(&hint,(uintptr_t)address,sizeof(hint),0))return K_INVALID_ADDRESS;
         mapped=hint;
+        struct xsim_map_named_capture *const capture=xsim_map_named_capture_of_thread();
         struct lock_token token=lock();unsigned int pid=token.pid;
         if(!(flags&VM_FLAGS_ANYWHERE)&&(flags&VM_FLAGS_OVERWRITE)){
             /* The server maps into free ranges only. */
@@ -1562,15 +1572,15 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
                         obj_clear(slot);
                         unlock(token);return advice?K_NOT_SUPPORTED:K_INVALID_ADDRESS;
                     }
-                    if(g_xsim_map_named_cap.active&&g_xsim_map_named_cap.fd_out&&
+                    if(capture->active&&capture->fd_out&&
                        mrep.file_offset==0&&mrep.within_page==0){
-                        if(*g_xsim_map_named_cap.fd_out>=0){
-                            xsim_syscall(SYS_CLOSE,*g_xsim_map_named_cap.fd_out,0,0,0,0,0);
+                        if(*capture->fd_out>=0){
+                            xsim_syscall(SYS_CLOSE,*capture->fd_out,0,0,0,0,0);
                         }
-                        *g_xsim_map_named_cap.fd_out=mapped_fd;
-                        if(g_xsim_map_named_cap.offset_out)*g_xsim_map_named_cap.offset_out=mrep.file_offset;
-                        if(g_xsim_map_named_cap.within_page_out)*g_xsim_map_named_cap.within_page_out=mrep.within_page;
-                        if(g_xsim_map_named_cap.map_size_out)*g_xsim_map_named_cap.map_size_out=mrep.map_size;
+                        *capture->fd_out=mapped_fd;
+                        if(capture->offset_out)*capture->offset_out=mrep.file_offset;
+                        if(capture->within_page_out)*capture->within_page_out=mrep.within_page;
+                        if(capture->map_size_out)*capture->map_size_out=mrep.map_size;
                         mapped_fd=-1;
                     }
                     if(mapped_fd>=0)xsim_syscall(SYS_CLOSE,mapped_fd,0,0,0,0,0);

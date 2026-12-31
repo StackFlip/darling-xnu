@@ -4,6 +4,10 @@
  */
 #include "eventlink.h"
 
+#include <mach/message.h>
+
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
+
 struct header {
     uint32_t bits, size, remote, local, voucher;
     int32_t id;
@@ -78,8 +82,6 @@ _Static_assert(sizeof(struct error_reply)==36, "MIG error reply ABI");
 _Static_assert(sizeof(struct trap_request)==72, "private trap request ABI");
 _Static_assert(sizeof(struct trap_reply)==44, "private trap reply ABI");
 
-extern int mach_msg(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
-extern void mach_msg_destroy(void *);
 extern uint32_t mig_get_reply_port(void);
 extern void mig_put_reply_port(uint32_t);
 extern void mig_dealloc_reply_port(uint32_t);
@@ -91,6 +93,7 @@ enum {
     MIG_SERVER_DIED=-308, NOTIFY_SEND_ONCE=71,
     SEND_INVALID_DATA=0x10000002, SEND_INVALID_DEST=0x10000003,
     SEND_INVALID_HEADER=0x10000010,
+    CLOCK_MACH_ABSOLUTE_TIME=1,
 };
 
 static struct header request_header(uint32_t remote, int32_t id,
@@ -106,7 +109,7 @@ static void set_ndr(uint8_t ndr[8]) {
 static int exchange(union message *message) {
     uint32_t reply_port=message->header.local;
     int32_t expected_id=message->header.id+100;
-    int result=mach_msg(message, 1|2, message->header.size, sizeof(*message),
+    int result=mach_msg((mach_msg_header_t *)message, 1|2, message->header.size, sizeof(*message),
                         reply_port, 0, 0);
     if (result) {
         if (result==SEND_INVALID_DATA || result==SEND_INVALID_DEST ||
@@ -124,7 +127,7 @@ static int exchange(union message *message) {
         result=MIG_TYPE_ERROR;
     }
     if (result) {
-        mach_msg_destroy(message);
+        mach_msg_destroy((mach_msg_header_t *)message);
     }
     return result;
 }
@@ -132,7 +135,7 @@ static int exchange(union message *message) {
 static int simple_result(union message *message) {
     if (message->header.bits&COMPLEX || message->header.size!=sizeof(struct error_reply) ||
             message->error.ndr[4]!=1) {
-        mach_msg_destroy(message);
+        mach_msg_destroy((mach_msg_header_t *)message);
         return MIG_TYPE_ERROR;
     }
     return message->error.result;
@@ -152,7 +155,7 @@ int mach_eventlink_create(uint32_t task, uint32_t options, uint32_t pair[2]) {
     if (message.header.size!=sizeof(struct create_reply) || message.create.descriptors!=2 ||
             message.create.pair[0].type!=0 || message.create.pair[0].disposition!=MOVE_SEND ||
             message.create.pair[1].type!=0 || message.create.pair[1].disposition!=MOVE_SEND) {
-        mach_msg_destroy(&message);
+        mach_msg_destroy((mach_msg_header_t *)&message);
         return MIG_TYPE_ERROR;
     }
     pair[0]=message.create.pair[0].name;
@@ -207,7 +210,9 @@ static int eventlink_trap(uint32_t port, uint32_t operation, uint64_t *wait_coun
     message.trap.signal_count=signal_count;
     message.trap.options=options;
     message.trap.clock_id=clock_id;
-    message.trap.deadline=deadline;
+    /* The server counts nanoseconds. Mach time on arm64 counts longer ticks, so an unconverted deadline is
+     * long past there and every wait ends at once. */
+    message.trap.deadline=clock_id==CLOCK_MACH_ABSOLUTE_TIME ? darling_mach_to_ns(deadline) : deadline;
     int result=exchange(&message);
     if (result) return result;
     if (message.header.size==sizeof(struct error_reply)) {
@@ -216,7 +221,7 @@ static int eventlink_trap(uint32_t port, uint32_t operation, uint64_t *wait_coun
     }
     if (message.header.bits&COMPLEX || message.header.size!=sizeof(struct trap_reply) ||
             message.error.ndr[4]!=1) {
-        mach_msg_destroy(&message);
+        mach_msg_destroy((mach_msg_header_t *)&message);
         return MIG_TYPE_ERROR;
     }
     if (message.error.result) return message.error.result;

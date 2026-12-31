@@ -61,7 +61,7 @@ enum { MFD_CLOEXEC=1,MFD_ALLOW_SEALING=2,
        F_ADD_SEALS=1033,F_SEAL_SEAL=1,F_SEAL_SHRINK=2,F_SEAL_GROW=4,F_SEAL_WRITE=8,
        MAP_SHARED=1,MAP_PRIVATE=2,MAP_FIXED=0x10,MAP_ANONYMOUS=0x20,
        MAP_NORESERVE=0x4000,MADV_DONTFORK=10,VM_INHERIT_SHARE=0,VM_INHERIT_COPY=1,VM_INHERIT_NONE=2,
-       VM_FLAGS_ANYWHERE=1,VM_FLAGS_OVERWRITE=0x4000,VM_FLAGS_ALIAS_MASK=0xFF000000U };
+       VM_FLAGS_ANYWHERE=1,VM_FLAGS_PURGABLE=2,VM_FLAGS_NO_CACHE=0x10,VM_FLAGS_TPRO=0x1000,VM_FLAGS_OVERWRITE=0x4000,VM_FLAGS_ALIAS_MASK=0xFF000000U };
 enum { COUNT=4096 };
 static long xsim_linux_mmap(long addr,long len,long prot,long flags,long fd,long offset)
 {
@@ -1484,6 +1484,30 @@ static void xsim_maybe_register_shared_backing(uint32_t task,uint64_t allocated,
 }
 int xsim_mach_vm_deallocate(uint32_t task,uint64_t address,uint64_t size);
 long xsim_sys_mmap(void *address,size_t size,int protection,int flags,int fd,int64_t offset);
+static int remap_reserve(uint64_t *target,uint64_t span,uint64_t mask,int flags);
+/* The parts of a request for an entry that need no server: the write-once flag
+ * for trusted data, which only restricts the protections (observed on macOS
+ * 26.7.3), and the alignment of a fixed address. An alignment of more than a
+ * page stays in the mask, for the reservation. */
+static int named_map_request(const uint64_t *address,uint64_t size,uint64_t *mask,int *flags,int current,int maximum)
+{
+    if(*flags&VM_FLAGS_TPRO){
+        if((maximum&3)!=3||!(current&1)||(current&~maximum))return K_PROTECTION_FAILURE;
+        *flags&=~VM_FLAGS_TPRO;
+    }
+    if(!size||size>INT64_MAX-PAGE)return K_INVALID_ARGUMENT;
+    if(*mask<=PAGE-1)return 0;
+    if(!(*flags&VM_FLAGS_ANYWHERE)){
+        uint64_t wanted=0;
+        if(!copy_memory(&wanted,(uintptr_t)address,sizeof(wanted),0))return K_INVALID_ADDRESS;
+        if(wanted&*mask)return K_NO_SPACE;
+        *mask=0;
+        return 0;
+    }
+    if(*mask>INT64_MAX/4)return K_NO_SPACE;
+    *mask|=PAGE-1;
+    return *mask&(*mask+1)?K_NOT_SUPPORTED:0;
+}
 int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask,
     int flags,uint32_t object,uint64_t offset,int copy,int current,int maximum,int inheritance)
 {
@@ -1511,7 +1535,8 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
         int recorded_maximum=maximum;
         int recorded_current=current;
         if(!masked_equal&&((current|maximum)&0x40))return K_NOT_SUPPORTED;
-        if(!size||size>INT64_MAX-PAGE)return K_NOT_SUPPORTED;
+        int refused=named_map_request(address,size,&mask,&flags,current,maximum);
+        if(refused)return refused;
         uint64_t rounded=0,mapped=0,hint=0;
         if(!copy_memory(&hint,(uintptr_t)address,sizeof(hint),0))return K_INVALID_ADDRESS;
         mapped=hint;
@@ -1528,13 +1553,14 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
         obj_set(slot,(struct object){0,0,(int)pid,0,maximum,2,0,0,0});
         if((flags&VM_FLAGS_ANYWHERE)&&
            !((uint32_t)flags&~(VM_FLAGS_ANYWHERE|VM_FLAGS_ALIAS_MASK|VM_FLAGS_RETURN_DATA_ADDR))&&
-           mask<=PAGE-1&&!(mask&(mask+1))&&
-           (uint64_t)size<=INT64_MAX-2*PROGRAM_PAGE){
+           !(mask&(mask+1))&&
+           (uint64_t)size<=INT64_MAX/2-2*PROGRAM_PAGE){
             /* The server maps up to the end of the program's page. */
             uint64_t base_rounded=((uint64_t)size+PROGRAM_PAGE-1)&~(uint64_t)(PROGRAM_PAGE-1);
             uint64_t reserve_size=(flags&VM_FLAGS_RETURN_DATA_ADDR)?(base_rounded+PROGRAM_PAGE):base_rounded;
-            long rva=xsim_linux_mmap((long)(hint&~(uint64_t)(PAGE-1)),(long)reserve_size,
-                                     0,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+            uint64_t aligned=hint&~(uint64_t)(PAGE-1);
+            long rva=mask>PAGE-1?(remap_reserve(&aligned,reserve_size,mask,flags)?-12:(long)aligned):
+                xsim_linux_mmap((long)aligned,(long)reserve_size,0,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
             if(!(rva<0&&rva>=-4095)&&(uint64_t)rva>=PAGE){
                 struct xsim_map_named_req mreq;
                 xsim_zero_bytes(&mreq,sizeof(mreq));
@@ -1555,7 +1581,7 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
                 mreq.cur_protection=current;
                 mreq.max_protection=maximum;
                 mreq.inheritance=VM_INHERIT_SHARE;
-                mreq.mask=(uint32_t)mask;
+                mreq.mask=mask>PAGE-1?0:(uint32_t)mask;
                 struct xsim_map_named_reply mrep;
                 xsim_zero_bytes(&mrep,sizeof(mrep));
                 int mapped_fd=-1;
@@ -1651,9 +1677,12 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
     if(inheritance==VM_INHERIT_COPY&&!(flags&VM_FLAGS_ANYWHERE)&&(flags&VM_FLAGS_OVERWRITE)){
         /* Fixed zero-filled anonymous overwrite (used by WTF::makePagesFreezable
          * before lowering maximum protection via mach_vm_protect set_maximum=1).
+         * iOS's allocator for arm64 adds PURGABLE for the blocks of its purgeable
+         * zone, which hold pictures, and ends the program when this fails.
+         * NO_CACHE is only advice.
          * VM_FLAGS_PERMANENT (0x80) and other unbacked flag bits return K_NOT_SUPPORTED
          * so callers fall back cleanly to ordinary VM_FLAGS_OVERWRITE (0x4000). */
-        if(((uint32_t)flags&~(VM_FLAGS_OVERWRITE|VM_FLAGS_ALIAS_MASK))!=0)return K_NOT_SUPPORTED;
+        if(((uint32_t)flags&~(VM_FLAGS_OVERWRITE|VM_FLAGS_PURGABLE|VM_FLAGS_NO_CACHE|VM_FLAGS_ALIAS_MASK))!=0)return K_NOT_SUPPORTED;
         if(mask>PAGE-1||(mask&(mask+1))||maximum<0||(maximum&~7)||current<0||(current&~maximum)||
            !size||size>INT64_MAX-PAGE)return K_NOT_SUPPORTED;
         uint64_t hint=0;
@@ -1667,7 +1696,7 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
         if(removed){unlock(token);return removed;}
         long allocated=xsim_linux_mmap((long)hint,(long)rounded,current,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0);
         if((uint64_t)allocated!=hint){unlock(token);return K_RESOURCE_SHORTAGE;}
-        obj_record((struct object){hint,rounded,(int)pid,0,maximum,0,0,current,1});
+        obj_record((struct object){hint,rounded,(int)pid,(flags&VM_FLAGS_PURGABLE)!=0,maximum,0,0,current,1});
         unlock(token);return 0;
     }
     if(inheritance==VM_INHERIT_COPY&&(flags&VM_FLAGS_ANYWHERE)&&!(flags&VM_FLAGS_OVERWRITE)&&

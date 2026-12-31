@@ -231,7 +231,7 @@ static void obj_split(uint64_t at)
 {
     for(int i=0;i<max_used_slot;i++){
         struct object upper=objects[i];
-        if(upper.named||!upper.size||upper.address>=at||at>=upper.address+upper.size)continue;
+        if(!upper.size||upper.address>=at||at>=upper.address+upper.size)continue;
         int slot=obj_alloc_slot();
         upper.size-=at-upper.address;upper.address=at;
         objects[i].size=at-objects[i].address;
@@ -1427,13 +1427,29 @@ static int xsim_unmap_named_guard_locked(uint64_t addr, uint64_t rounded)
     if ((uint64_t)guard != addr) {
         return -1;
     }
-    if (xsim_untrack_named(addr, rounded) == 0) {
-        xsim_syscall(SYS_MUNMAP, (long)addr, (long)rounded, 0, 0, 0, 0);
-        return 0;
-    }
-    return 1;
+    return xsim_untrack_named(addr, rounded) == 0 ? 0 : 1;
 }
 
+/* Take mapped entries out of a range of whole pages before it is freed or mapped over, with the lock held. As in XNU
+ * (vm_map.c, vm_map_enter with overwrite and vm_map_delete), the range can cover several of them or a part of one; the
+ * rest stays. A range with an entry is an inaccessible guard afterwards, or free, and one without is untouched. */
+static int xsim_remove_named_locked(uint64_t base,uint64_t size)
+{
+    int found=0;
+    for(int i=0;i<max_used_slot&&!found;i++)found=objects[i].named&&overlaps(base,size,&objects[i]);
+    if(!found)return 0;
+    int failed=xsim_unmap_named_guard_locked(base,size);
+    if(failed<0)return K_RESOURCE_SHORTAGE;
+    if(failed){
+        /* Before Linux 6.11 the server cannot see that our guard is there, so it unmaps the range itself. */
+        uintptr_t entry=XSIM_VM_DEALLOCATE_ENTRY;
+        int (*deallocate)(uint32_t,uint64_t,uint64_t)=(void *)entry;
+        int result=deallocate(mach_task_self_,base,size);
+        if(result)return result;
+    }
+    forget(base,size);
+    return 0;
+}
 static void xsim_maybe_register_shared_backing(uint32_t task,uint64_t allocated,uint64_t rounded,int current,int fd)
 {
     static atomic_int map_files_state=0;
@@ -1565,9 +1581,8 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
                     int copied=!advice&&copy_memory(&out_addr,(uintptr_t)address,sizeof(out_addr),1);
                     if(!copied){
                         xsim_syscall(SYS_CLOSE,mapped_fd,0,0,0,0,0);
-                        if(xsim_unmap_named_guard_locked((uint64_t)rva,mrep.map_size)!=0){
-                            xsim_syscall(SYS_MUNMAP,rva,(long)mrep.map_size,0,0,0,0);
-                        }
+                        xsim_unmap_named_guard_locked((uint64_t)rva,mrep.map_size);
+                        xsim_syscall(SYS_MUNMAP,rva,(long)mrep.map_size,0,0,0,0);
                         copy_memory(&hint,(uintptr_t)address,sizeof(hint),1);
                         obj_clear(slot);
                         unlock(token);return advice?K_NOT_SUPPORTED:K_INVALID_ADDRESS;
@@ -1646,11 +1661,10 @@ int xsim_mach_vm_map(uint32_t task,uint64_t *address,uint64_t size,uint64_t mask
         uint64_t rounded=(size+PAGE-1)&~(uint64_t)(PAGE-1);
         if((hint&(PAGE-1))||(hint&mask)||hint>UINT64_MAX-rounded)return K_INVALID_ARGUMENT;
         struct lock_token token=lock();unsigned int pid=token.pid;
-        for(int i=0;i<max_used_slot;i++)if(objects[i].named&&overlaps(hint,rounded,&objects[i])){
-            unlock(token);return K_NOT_SUPPORTED;
-        }
         int slot=obj_alloc_slot();
         if(slot<0){unlock(token);return K_RESOURCE_SHORTAGE;}
+        int removed=xsim_remove_named_locked(hint,rounded);
+        if(removed){unlock(token);return removed;}
         long allocated=xsim_linux_mmap((long)hint,(long)rounded,current,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0);
         if((uint64_t)allocated!=hint){unlock(token);return K_RESOURCE_SHORTAGE;}
         obj_record((struct object){hint,rounded,(int)pid,0,maximum,0,0,current,1});
@@ -1975,65 +1989,21 @@ int xsim_mach_vm_deallocate(uint32_t task,uint64_t address,uint64_t size)
     if(xsim_try_release_consumer_arena_addr(address,size))return 0;
     struct lock_token token=lock();
     size=named_mapping_size(address,size);
-    int any_overlap=0,any_named=0;
-    if(size&&address<=UINT64_MAX-size){
-        for(int i=0;i<max_used_slot;i++)if(overlaps(address,size,&objects[i])){
-            any_overlap=1;
-            if(objects[i].named){any_named=1;break;}
-        }
-    }
-    if(any_overlap&&!any_named){
-        int result=xsim_syscall(SYS_MUNMAP,(long)address,(long)size,0,0,0,0)?K_INVALID_ADDRESS:0;
-        if(!result)forget(address,size);
-        unlock(token);return result;
-    }
-    for(int i=0;i<max_used_slot;i++)if(overlaps(address,size,&objects[i])){
-        if(address!=objects[i].address||size>UINT64_MAX-(PAGE-1)||
-           (size!=objects[i].size&&((size+PAGE-1)&~(uint64_t)(PAGE-1))!=objects[i].size)){unlock(token);return K_NOT_SUPPORTED;}
-        int result;
-        if(objects[i].named){
-            if(xsim_unmap_named_guard_locked(address,objects[i].size)==0)result=0;
-            else{
-                uintptr_t entry=XSIM_VM_DEALLOCATE_ENTRY;
-                int (*deallocate)(uint32_t,uint64_t,uint64_t)=(void *)entry;
-                result=deallocate(task,address,objects[i].size);
-            }
-        }else result=xsim_syscall(SYS_MUNMAP,(long)address,(long)objects[i].size,0,0,0,0)?K_INVALID_ADDRESS:0;
-        if(!result)obj_clear(i);
-        unlock(token);return result;
-    }
     if(!size){unlock(token);return 0;}
     if(address>UINT64_MAX-size){unlock(token);return K_INVALID_ARGUMENT;}
-    int result=xsim_syscall(SYS_MUNMAP,(long)address,(long)size,0,0,0,0)?K_INVALID_ADDRESS:0;
+    int result=xsim_remove_named_locked(address,size);
+    if(!result)result=xsim_syscall(SYS_MUNMAP,(long)address,(long)size,0,0,0,0)?K_INVALID_ADDRESS:0;
+    if(!result)forget(address,size);
     unlock(token);return result;
-}
-static int partial_named_overlap(uint64_t address,uint64_t size)
-{
-    if(size>UINT64_MAX-address)return 1;
-    for(int i=0;i<max_used_slot;i++)if(objects[i].named&&overlaps(address,size,&objects[i])&&
-        (address>objects[i].address||address+size<objects[i].address+objects[i].size))return 1;
-    return 0;
 }
 long xsim_sys_munmap(void *address,size_t size)
 {
     if(xsim_try_release_consumer_arena_addr((uint64_t)(uintptr_t)address,(uint64_t)size))return 0;
     struct lock_token token=lock();
     size=named_mapping_size((uintptr_t)address,size);
-    if(partial_named_overlap((uintptr_t)address,size)){unlock(token);return -45;}
-    for(int i=0;i<max_used_slot;i++)if(objects[i].named&&overlaps((uintptr_t)address,size,&objects[i])){
-        uintptr_t entry=XSIM_VM_DEALLOCATE_ENTRY;
-        int (*deallocate)(uint32_t,uint64_t,uint64_t)=(void *)entry;
-        if(!((uintptr_t)address&(PAGE-1))&&size&&size<=UINT64_MAX-(PAGE-1)){
-            uint64_t rounded=size==objects[i].size?size:((uint64_t)size+PAGE-1)&~(uint64_t)(PAGE-1);
-            if(xsim_unmap_named_guard_locked((uint64_t)(uintptr_t)address,rounded)==0){
-                forget((uintptr_t)address,rounded);
-                unlock(token);return 0;
-            }
-        }
-        int result=deallocate(mach_task_self_,(uintptr_t)address,size);
-        if(!result)forget((uintptr_t)address,size);
-        unlock(token);return result?-45:0;
-    }
+    const uint64_t rounded=((uint64_t)size+PAGE-1)&~(uint64_t)(PAGE-1);
+    if(!((uintptr_t)address&(PAGE-1))&&rounded&&rounded<=UINT64_MAX-(uintptr_t)address&&
+       xsim_remove_named_locked((uintptr_t)address,rounded)){unlock(token);return -45;}
     long result=xsim_original_sys_munmap(address,size);
     if(!result&&size)forget((uintptr_t)address,size);
     unlock(token);return result;
@@ -2078,7 +2048,9 @@ long xsim_sys_mmap(void *address,size_t size,int protection,int flags,int fd,int
     const size_t asked=size;
     size=file_mapping_size(address,size,flags,fd,offset,&file_size);
     struct lock_token token=lock();
-    if(flags&0x10)for(int i=0;i<max_used_slot;i++)if(objects[i].named&&overlaps((uintptr_t)address,size,&objects[i])){unlock(token);return -45;}
+    const uint64_t whole=((uint64_t)size+PAGE-1)&~(uint64_t)(PAGE-1);
+    if((flags&0x10)&&!((uintptr_t)address&(PAGE-1))&&whole&&whole<=UINT64_MAX-(uintptr_t)address&&
+       xsim_remove_named_locked((uintptr_t)address,whole)){unlock(token);return -45;}
     /* XNU bsd/kern/kern_mman.c:485-531 & vm_statistics.h:278-295: MAP_ANON
      * accepts VM_FLAGS_{ALIAS_MASK,SUPERPAGE_MASK,PURGABLE,4GB_CHUNK}
      * (0xFF070006) in fd and ignores offset. Back every MAP_SHARED|MAP_ANON
